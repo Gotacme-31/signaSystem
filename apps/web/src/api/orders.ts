@@ -15,6 +15,24 @@ export type OrderPaymentRequest = {
   reference?: string | null;
 };
 
+export type OrderShippingAddressInput = {
+  recipientName: string;
+  phone: string;
+  street: string;
+  exteriorNumber: string;
+  interiorNumber?: string | null;
+  neighborhood: string;
+  city: string;
+  state: string;
+  zipCode: string;
+  references?: string | null;
+};
+
+export type OrderShippingAddress = OrderShippingAddressInput & {
+  id: number;
+  country?: string;
+};
+
 export type OrderPayment = {
   id: number;
   method: "CASH" | "TRANSFER" | "CARD";
@@ -42,6 +60,7 @@ export type OrderRequest = {
   branchId: number;
   pickupBranchId: number;
   shippingType: "PICKUP" | "DELIVERY";
+  shippingAddress?: OrderShippingAddressInput;
   paymentMethod?: "CASH" | "TRANSFER" | "CARD";
   payments: OrderPaymentRequest[];
   deliveryDate: string;
@@ -185,6 +204,7 @@ export type OrderDetails = {
   creator?: OrderCreator;
   stage: OrderStage;
   shippingType: ShippingType;
+  shippingAddress?: OrderShippingAddress | null;
   paymentMethod: PaymentMethod;
   payments?: OrderPayment[];
   shippingStage?: ShippingStage | null;
@@ -200,6 +220,18 @@ export type OrderDetails = {
   subtotalBeforeTax?: number;
   hasIva?: boolean;
   ivaAmount?: number;
+  shippingCost?: number | string;
+  shipments?: Array<{
+    id: number;
+    carrier: string;
+    service: string;
+    trackingNumber: string | null;
+    trackingUrl: string | null;
+    cost: number | string;
+    status: "PURCHASED" | "CANCELLED";
+    orderFileId: number | null;
+    purchasedAt: string;
+  }>;
   total: number;
   deliveredAt?: string | null;
   createdAt: string;
@@ -248,6 +280,7 @@ export type UpdateOrderData = {
   paymentMethod?: PaymentMethod;
   payments?: OrderPaymentRequest[];
   shippingType?: ShippingType;
+  shippingAddress?: OrderShippingAddressInput;
   hasIva?: boolean;
   stage?: OrderStage;
   shippingStage?: ShippingStage | null;
@@ -302,13 +335,25 @@ export async function getOrderItemManualReadyTimes(itemId: number, date: string)
   return apiFetch(`/orders/order-items/${itemId}/manual-ready-times?${q.toString()}`);
 }
 
-export async function cancelOrder(id: number): Promise<{ success: boolean }> {
+export type OrderCancellationResult = {
+  order: unknown;
+  idempotent?: boolean;
+  shipmentCancellationWarning?: string;
+};
+
+export async function cancelOrder(id: number): Promise<OrderCancellationResult> {
   return apiFetch(`/orders/${id}`, {
     method: "DELETE",
   });
 }
 
-export async function deleteOrder(id: number): Promise<{ success: boolean }> {
+export type DeleteOrderResult = {
+  success: boolean;
+  message: string;
+  shipmentCancellationWarning?: string;
+};
+
+export async function deleteOrder(id: number): Promise<DeleteOrderResult> {
   return apiFetch(`/orders/${id}/permanent`, {
     method: "DELETE",
   });

@@ -21,6 +21,7 @@ test("visual foundation preserves every ADMIN navigation destination", () => {
   assert.deepEqual(items.map((item) => [item.label, item.to]), [
     ["Pedidos activos", "/orders"],
     ["Pedidos entregados", "/admin/pedidos-entregados"],
+    ["Recolecciones", "/recolecciones"],
     ["Productos", "/admin/pricing"],
     ["Inventario de productos", "/admin/inventory"],
     ["Suministros", "/admin/supplies-inventory"],

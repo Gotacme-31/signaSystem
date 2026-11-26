@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "../auth/useAuth";
+import { useZipCodeLookup } from "../hooks/useZipCodeLookup";
 import {
     Building,
     Plus,
@@ -21,6 +22,7 @@ import {
     Save,
     X,
     Info,
+    MapPin,
 } from "lucide-react";
 import {
     adminGetBranches,
@@ -32,6 +34,8 @@ import {
     adminUpdateUser,
     adminDeactivateUser,
     adminChangeUserPassword,
+    adminGetBranchShippingOrigin,
+    adminUpsertBranchShippingOrigin,
     type Branch,
     type BranchUser,
     type CreateBranchData,
@@ -80,6 +84,36 @@ export default function AdminBranches() {
     const [saving, setSaving] = useState(false);
     const [formError, setFormError] = useState<string | null>(null);
     const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+    // Modal state - Origen de envío de sucursal (independiente del modal principal)
+    const [shippingOriginModalOpen, setShippingOriginModalOpen] = useState(false);
+    const [shippingOriginBranch, setShippingOriginBranch] = useState<Branch | null>(null);
+    const [shippingOriginLoading, setShippingOriginLoading] = useState(false);
+    const [shippingOriginSaving, setShippingOriginSaving] = useState(false);
+    const [shippingOriginError, setShippingOriginError] = useState<string | null>(null);
+    const [shippingOriginSuccess, setShippingOriginSuccess] = useState<string | null>(null);
+    const [shippingOriginForm, setShippingOriginForm] = useState({
+        contactName: "",
+        phone: "",
+        street: "",
+        exteriorNumber: "",
+        interiorNumber: "",
+        neighborhood: "",
+        city: "",
+        state: "",
+        zipCode: "",
+    });
+    const shippingOriginZipLookup = useZipCodeLookup(shippingOriginForm.zipCode);
+
+    useEffect(() => {
+        if (!shippingOriginZipLookup.result?.found) return;
+        const { city, state } = shippingOriginZipLookup.result;
+        setShippingOriginForm((prev) => ({
+            ...prev,
+            city: city ?? prev.city,
+            state: state ?? prev.state,
+        }));
+    }, [shippingOriginZipLookup.result]);
 
     useEffect(() => {
         loadBranches();
@@ -207,6 +241,95 @@ export default function AdminBranches() {
         setSelectedUser(user);
         setFormError(null);
         setSuccessMessage(null);
+    }
+
+    // Abrir modal de origen de envío de una sucursal
+    async function openShippingOriginModal(branch: Branch) {
+        setShippingOriginBranch(branch);
+        setShippingOriginError(null);
+        setShippingOriginSuccess(null);
+        setShippingOriginForm({
+            contactName: "",
+            phone: "",
+            street: "",
+            exteriorNumber: "",
+            interiorNumber: "",
+            neighborhood: "",
+            city: "",
+            state: "",
+            zipCode: "",
+        });
+        setShippingOriginModalOpen(true);
+        setShippingOriginLoading(true);
+        try {
+            const { shippingOrigin } = await adminGetBranchShippingOrigin(branch.id);
+            if (shippingOrigin) {
+                setShippingOriginForm({
+                    contactName: shippingOrigin.contactName,
+                    phone: shippingOrigin.phone,
+                    street: shippingOrigin.street,
+                    exteriorNumber: shippingOrigin.exteriorNumber,
+                    interiorNumber: shippingOrigin.interiorNumber ?? "",
+                    neighborhood: shippingOrigin.neighborhood,
+                    city: shippingOrigin.city,
+                    state: shippingOrigin.state,
+                    zipCode: shippingOrigin.zipCode,
+                });
+            }
+        } catch (e: any) {
+            setShippingOriginError(e?.message || "Error al cargar el origen de envío");
+        } finally {
+            setShippingOriginLoading(false);
+        }
+    }
+
+    function closeShippingOriginModal() {
+        setShippingOriginModalOpen(false);
+        setShippingOriginBranch(null);
+        setShippingOriginError(null);
+        setShippingOriginSuccess(null);
+    }
+
+    async function saveShippingOrigin() {
+        if (!shippingOriginBranch) return;
+
+        const requiredFields: Array<[keyof typeof shippingOriginForm, string]> = [
+            ["contactName", "El nombre de contacto es obligatorio"],
+            ["phone", "El teléfono es obligatorio"],
+            ["street", "La calle es obligatoria"],
+            ["exteriorNumber", "El número exterior es obligatorio"],
+            ["neighborhood", "La colonia es obligatoria"],
+            ["city", "La ciudad es obligatoria"],
+            ["state", "El estado es obligatorio"],
+            ["zipCode", "El código postal es obligatorio"],
+        ];
+        for (const [field, message] of requiredFields) {
+            if (!shippingOriginForm[field].trim()) {
+                setShippingOriginError(message);
+                return;
+            }
+        }
+
+        setShippingOriginSaving(true);
+        setShippingOriginError(null);
+        try {
+            await adminUpsertBranchShippingOrigin(shippingOriginBranch.id, {
+                contactName: shippingOriginForm.contactName.trim(),
+                phone: shippingOriginForm.phone.trim(),
+                street: shippingOriginForm.street.trim(),
+                exteriorNumber: shippingOriginForm.exteriorNumber.trim(),
+                interiorNumber: shippingOriginForm.interiorNumber.trim() || null,
+                neighborhood: shippingOriginForm.neighborhood.trim(),
+                city: shippingOriginForm.city.trim(),
+                state: shippingOriginForm.state.trim(),
+                zipCode: shippingOriginForm.zipCode.trim(),
+            });
+            setShippingOriginSuccess("Origen de envío guardado correctamente");
+        } catch (e: any) {
+            setShippingOriginError(e?.message || "Error al guardar el origen de envío");
+        } finally {
+            setShippingOriginSaving(false);
+        }
     }
 
     // Cerrar modal
@@ -551,6 +674,13 @@ export default function AdminBranches() {
                                                 title="Ver usuarios"
                                             >
                                                 <Users className="w-5 h-5" />
+                                            </button>
+                                            <button
+                                                onClick={() => void openShippingOriginModal(branch)}
+                                                className="p-2 text-gray-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                                                title="Origen de envío"
+                                            >
+                                                <MapPin className="w-5 h-5" />
                                             </button>
                                             <button
                                                 onClick={() => openEditModal(branch)}
@@ -1391,6 +1521,172 @@ export default function AdminBranches() {
                                         </button>
                                     )}
                                 </div>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* MODAL - Origen de envío de sucursal */}
+                {shippingOriginModalOpen && shippingOriginBranch && (
+                    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+                        <div className="bg-white rounded-2xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+                            <div className="p-6 border-b bg-indigo-50">
+                                <div className="flex items-center justify-between">
+                                    <div className="flex items-center gap-3">
+                                        <div className="p-3 rounded-xl bg-indigo-100">
+                                            <MapPin className="w-6 h-6 text-indigo-600" />
+                                        </div>
+                                        <div>
+                                            <h2 className="text-2xl font-bold text-gray-900">
+                                                Origen de envío: {shippingOriginBranch.name}
+                                            </h2>
+                                            <p className="text-sm text-gray-600 mt-1">
+                                                Dirección desde la que salen los envíos de esta sucursal
+                                            </p>
+                                        </div>
+                                    </div>
+                                    <button
+                                        onClick={closeShippingOriginModal}
+                                        className="p-2 hover:bg-white/50 rounded-lg transition-colors"
+                                    >
+                                        <X className="w-5 h-5 text-gray-500" />
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div className="p-6">
+                                {shippingOriginSuccess && (
+                                    <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-xl">
+                                        <div className="flex items-center gap-3">
+                                            <CheckCircle className="w-5 h-5 text-green-600" />
+                                            <p className="text-green-700">{shippingOriginSuccess}</p>
+                                        </div>
+                                    </div>
+                                )}
+                                {shippingOriginError && (
+                                    <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
+                                        <div className="flex items-center gap-3">
+                                            <AlertCircle className="w-5 h-5 text-red-600" />
+                                            <p className="text-red-700">{shippingOriginError}</p>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {shippingOriginLoading ? (
+                                    <div className="flex items-center justify-center py-10">
+                                        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
+                                    </div>
+                                ) : (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        <div>
+                                            <input
+                                                type="text"
+                                                value={shippingOriginForm.zipCode}
+                                                onChange={(e) => setShippingOriginForm((prev) => ({ ...prev, zipCode: e.target.value }))}
+                                                placeholder="Código postal"
+                                                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                                            />
+                                            {shippingOriginZipLookup.loading && (
+                                                <p className="mt-1 text-xs text-gray-500">Buscando colonias…</p>
+                                            )}
+                                        </div>
+                                        {shippingOriginZipLookup.result?.colonias && shippingOriginZipLookup.result.colonias.length > 0 ? (
+                                            <select
+                                                value={shippingOriginForm.neighborhood}
+                                                onChange={(e) => setShippingOriginForm((prev) => ({ ...prev, neighborhood: e.target.value }))}
+                                                className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                                            >
+                                                <option value="">Selecciona una colonia</option>
+                                                {shippingOriginZipLookup.result.colonias.map((colonia) => (
+                                                    <option key={colonia} value={colonia}>{colonia}</option>
+                                                ))}
+                                            </select>
+                                        ) : (
+                                            <input
+                                                type="text"
+                                                value={shippingOriginForm.neighborhood}
+                                                onChange={(e) => setShippingOriginForm((prev) => ({ ...prev, neighborhood: e.target.value }))}
+                                                placeholder="Colonia"
+                                                className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                                            />
+                                        )}
+                                        <input
+                                            type="text"
+                                            value={shippingOriginForm.city}
+                                            onChange={(e) => setShippingOriginForm((prev) => ({ ...prev, city: e.target.value }))}
+                                            placeholder="Ciudad"
+                                            className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                                        />
+                                        <input
+                                            type="text"
+                                            value={shippingOriginForm.state}
+                                            onChange={(e) => setShippingOriginForm((prev) => ({ ...prev, state: e.target.value }))}
+                                            placeholder="Estado"
+                                            className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                                        />
+                                        <input
+                                            type="text"
+                                            value={shippingOriginForm.contactName}
+                                            onChange={(e) => setShippingOriginForm((prev) => ({ ...prev, contactName: e.target.value }))}
+                                            placeholder="Nombre de contacto"
+                                            className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                                        />
+                                        <input
+                                            type="text"
+                                            value={shippingOriginForm.phone}
+                                            onChange={(e) => setShippingOriginForm((prev) => ({ ...prev, phone: e.target.value }))}
+                                            placeholder="Teléfono"
+                                            className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                                        />
+                                        <input
+                                            type="text"
+                                            value={shippingOriginForm.street}
+                                            onChange={(e) => setShippingOriginForm((prev) => ({ ...prev, street: e.target.value }))}
+                                            placeholder="Calle"
+                                            className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 md:col-span-2"
+                                        />
+                                        <input
+                                            type="text"
+                                            value={shippingOriginForm.exteriorNumber}
+                                            onChange={(e) => setShippingOriginForm((prev) => ({ ...prev, exteriorNumber: e.target.value }))}
+                                            placeholder="Número exterior"
+                                            className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                                        />
+                                        <input
+                                            type="text"
+                                            value={shippingOriginForm.interiorNumber}
+                                            onChange={(e) => setShippingOriginForm((prev) => ({ ...prev, interiorNumber: e.target.value }))}
+                                            placeholder="Número interior (opcional)"
+                                            className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                                        />
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="p-6 border-t bg-gray-50 flex items-center justify-end gap-3">
+                                <button
+                                    onClick={closeShippingOriginModal}
+                                    className="px-6 py-2.5 border border-gray-300 text-gray-700 font-semibold rounded-lg hover:bg-gray-100 transition-all"
+                                >
+                                    Cerrar
+                                </button>
+                                <button
+                                    onClick={() => void saveShippingOrigin()}
+                                    disabled={shippingOriginSaving || shippingOriginLoading}
+                                    className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg shadow-md hover:shadow-lg transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                    {shippingOriginSaving ? (
+                                        <>
+                                            <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                                            Guardando...
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Save className="w-4 h-4" />
+                                            Guardar
+                                        </>
+                                    )}
+                                </button>
                             </div>
                         </div>
                     </div>

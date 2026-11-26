@@ -43,16 +43,22 @@ export const orderEvents = (io: SocketServer) => ({
     io.to("admin").emit("order:delivered", orderId);
   },
   // Estado de pedido cambiado
-  orderStatusChanged: (orderId: number, stage: string, branchId: number) => {
+  orderStatusChanged: (orderId: number, stage: string, branchId: number, pickupBranchId?: number) => {
 
     io.to(`branch:${branchId}`).emit("order:statusChanged", { orderId, stage });
+    if (pickupBranchId && pickupBranchId !== branchId) {
+      io.to(`branch:${pickupBranchId}`).emit("order:statusChanged", { orderId, stage });
+    }
     io.to("admin").emit("order:statusChanged", { orderId, stage });
   },
 
   // Paso de item avanzado
-  itemStepAdvanced: (itemId: number, orderId: number, step: number, branchId: number) => {
+  itemStepAdvanced: (itemId: number, orderId: number, step: number, branchId: number, pickupBranchId?: number) => {
 
     io.to(`branch:${branchId}`).emit("item:stepAdvanced", { itemId, orderId, step });
+    if (pickupBranchId && pickupBranchId !== branchId) {
+      io.to(`branch:${pickupBranchId}`).emit("item:stepAdvanced", { itemId, orderId, step });
+    }
     io.to("admin").emit("item:stepAdvanced", { itemId, orderId, step });
   },
 

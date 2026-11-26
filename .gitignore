@@ -34,3 +34,4 @@ coverage
 # local agent instructions
 AGENTS.md
 agents.md
+graphify-out/

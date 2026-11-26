@@ -36,6 +36,10 @@ import {
   adminDeactivateUser,
 } from "../controllers/adminBranches.controller";
 import {
+  getBranchShippingOrigin,
+  upsertBranchShippingOrigin,
+} from "../controllers/branch-shipping-origin.controller";
+import {
   adminCreateProductionBlackoutDate,
   adminDeleteProductionBlackoutDate,
   adminGetProductionCapacityBoard,
@@ -77,6 +81,8 @@ import {
   adminUpdateSupplyItem,
 } from "../controllers/supply-inventory.controller";
 
+import { adminRunEnviaPickupCheck } from "../controllers/envia-pickup-check.controller";
+
 const adminRouter = Router();
 
 adminRouter.use(auth, requireAdmin);
@@ -87,6 +93,8 @@ adminRouter.get("/branches/:id", adminGetBranchById);
 adminRouter.post("/branches", adminCreateBranch);
 adminRouter.patch("/branches/:id", adminUpdateBranch);
 adminRouter.delete("/branches/:id", adminDeleteBranch);
+adminRouter.get("/branches/:branchId/shipping-origin", getBranchShippingOrigin);
+adminRouter.put("/branches/:branchId/shipping-origin", upsertBranchShippingOrigin);
 
 // ========== USUARIOS DE SUCURSAL ==========
 adminRouter.get("/branches/:branchId/users", adminGetBranchUsers);
@@ -173,5 +181,8 @@ adminRouter.post(
   requireAdmin,
   adminRecalculateOrderSchedule
 );
+
+// ========== JOBS ==========
+adminRouter.post("/jobs/check-envia-pickups/run", adminRunEnviaPickupCheck);
 
 export default adminRouter;

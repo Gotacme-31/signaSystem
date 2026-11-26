@@ -198,13 +198,20 @@ export default function TrackOrderPage() {
             </ol>
 
             {!isFinal && (
-              <div className="mt-7 flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
-                <Clock3 className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" aria-hidden="true" />
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-slate-800">Fecha estimada</p>
-                  <p className="mt-1 break-words text-sm text-slate-600">{estimatedReadyAt ?? "Fecha estimada no disponible"}</p>
+              <>
+                <div className="mt-7 flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <Clock3 className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-slate-800">Fecha estimada</p>
+                    <p className="mt-1 break-words text-sm text-slate-600">{estimatedReadyAt ?? "Fecha estimada no disponible"}</p>
+                  </div>
                 </div>
-              </div>
+                <div className="mt-3 rounded-xl border border-indigo-100 bg-indigo-50 p-4">
+                  <p className="text-sm text-indigo-900">
+                    Si llegas a la hora de tu entrega y el estado de arriba todavía no se ha actualizado, no hay problema: puedes pasar por tu pedido con toda confianza.
+                  </p>
+                </div>
+              </>
             )}
 
             {isFinal && (

@@ -58,7 +58,7 @@ export async function getDeliveredOrders(params?: { q?: string }) {
 }
 
 export async function deleteDeliveredOrderPermanent(id: number) {
-  return apiFetch<{ success: boolean; message: string }>(
+  return apiFetch<{ success: boolean; message: string; shipmentCancellationWarning?: string }>(
     `/orders/${id}/permanent`,
     { method: "DELETE" }
   );

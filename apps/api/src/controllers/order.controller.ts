@@ -5,6 +5,7 @@ import {
   ShippingType,
   PaymentMethod,
   ParamChargeType,
+  ShipmentStatus,
 } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import type { AuthedRequest } from "../middlewares/auth";
@@ -16,6 +17,16 @@ import {
   getAccessibleBranchIdsForUser,
 } from "../lib/branchAccess";
 import { getAllowedProductIdsForUser } from "../lib/productAccess";
+import {
+  cancelKnownEnviaShipment,
+  cancelShipmentForOrder,
+  composeOrderTotalWithShipping,
+} from "../services/shipping.service";
+import {
+  ShippingAddressError,
+  validateOrderShippingAddressInput,
+  type OrderShippingAddressData,
+} from "../services/shipping-address.service";
 import {
   cleanupOrderFilesForDeliveredOrder,
   cleanupOrderFilesForHardDelete,
@@ -84,6 +95,8 @@ import {
   type ExistingParameterTimeSnapshot,
 } from "../services/parameter-ready-time.service";
 import { physicalScheduleChanged as didPhysicalScheduleChange } from "../services/order-production-edit.service";
+import { logUnexpectedError, safeErrorResponse } from "../lib/safe-error";
+import { markOrderDelivered } from "../services/order-delivery.service";
 import {
   businessDateKeyFromDate,
   businessDateToUtcNoon,
@@ -530,7 +543,7 @@ export async function nextStep(req: AuthedRequest, res: Response) {
       select: {
         currentStepOrder: true,
         order: {
-          select: { branchId: true },
+          select: { branchId: true, pickupBranchId: true },
         },
       },
     });
@@ -540,14 +553,16 @@ export async function nextStep(req: AuthedRequest, res: Response) {
         id,
         result.orderId,
         updatedItem.currentStepOrder,
-        updatedItem.order.branchId
+        updatedItem.order.branchId,
+        updatedItem.order.pickupBranchId ?? undefined
       );
 
       if (result.orderStage) {
         events.orderStatusChanged(
           result.orderId,
           result.orderStage,
-          updatedItem.order.branchId
+          updatedItem.order.branchId,
+          updatedItem.order.pickupBranchId ?? undefined
         );
       }
     }
@@ -555,8 +570,9 @@ export async function nextStep(req: AuthedRequest, res: Response) {
     res.json(result);
   } catch (e: any) {
     if (inventoryErrorResponse(res, e)) return;
-    console.error("Error avanzando paso:", e);
-    res.status(400).json({ error: e?.message ?? "Error" });
+    logUnexpectedError("Error avanzando paso:", e);
+    const { status, body } = safeErrorResponse(e, "Error");
+    res.status(status).json(body);
   }
 }
 
@@ -638,9 +654,53 @@ export async function listActiveOrders(req: AuthedRequest, res: Response) {
         subtotalBeforeTax: true,
         hasIva: true,
         ivaAmount: true,
+        shippingCost: true,
+        shipments: {
+          where: { status: "PURCHASED" },
+          orderBy: { id: "desc" },
+          select: {
+            id: true,
+            carrier: true,
+            service: true,
+            trackingNumber: true,
+            trackingUrl: true,
+            cost: true,
+            status: true,
+            orderFileId: true,
+            packageCount: true,
+            packages: {
+              orderBy: { packageIndex: "asc" },
+              select: {
+                packageIndex: true,
+                weightKg: true,
+                lengthCm: true,
+                widthCm: true,
+                heightCm: true,
+                trackingNumber: true,
+              },
+            },
+            purchasedAt: true,
+          },
+        },
         customer: { select: { id: true, name: true, phone: true } },
         branch: { select: { id: true, name: true } },
         pickupBranch: { select: { id: true, name: true } },
+        shippingAddress: {
+          select: {
+            id: true,
+            recipientName: true,
+            phone: true,
+            street: true,
+            exteriorNumber: true,
+            interiorNumber: true,
+            neighborhood: true,
+            city: true,
+            state: true,
+            zipCode: true,
+            country: true,
+            references: true,
+          },
+        },
         creator: { select: { id: true, name: true, username: true, role: true } },
         files: {
           where: { status: "ACTIVE" },
@@ -692,8 +752,9 @@ export async function listActiveOrders(req: AuthedRequest, res: Response) {
 
     res.json({ orders });
   } catch (e: any) {
-    console.error("Error listando pedidos activos:", e);
-    res.status(400).json({ error: e?.message ?? "Error" });
+    logUnexpectedError("Error listando pedidos activos:", e);
+    const { status, body } = safeErrorResponse(e, "Error");
+    res.status(status).json(body);
   }
 }
 
@@ -720,40 +781,14 @@ export async function markDelivered(req: AuthedRequest, res: Response) {
       return res.status(403).json({ error: "No autorizado" });
     }
 
-    await prisma.$transaction(async (tx) => {
-      const lockedOrder = await lockOrderForInventory(tx, orderId);
-      assertOrderInventoryNotReturned(lockedOrder.inventoryReturnedAt);
-      if (lockedOrder.stage === OrderStage.DELIVERED) return;
-      await tx.order.update({
-        where: { id: orderId },
-        data: {
-          stage: OrderStage.DELIVERED,
-          deliveredAt: new Date(),
-          version: { increment: 1 },
-        },
-      });
-    });
-
-    await cleanupOrderFilesForDeliveredOrder(orderId).catch((error) => {
-      console.error("Error limpiando archivos al entregar pedido:", error?.message ?? error);
-    });
-
-    const io = req.app.get("io");
-    const events = orderEvents(io);
-
-    events.orderDelivered(orderId, order.branchId);
-
-    if (order.pickupBranchId && order.pickupBranchId !== order.branchId) {
-      events.orderDelivered(orderId, order.pickupBranchId);
-    }
-
-    events.orderDeleted(orderId, order.branchId, order.pickupBranchId);
+    await markOrderDelivered(order, { io: req.app.get("io") });
 
     res.json({ ok: true });
   } catch (e: any) {
     if (inventoryErrorResponse(res, e)) return;
-    console.error("Error marcando como entregado:", e);
-    res.status(400).json({ error: e?.message ?? "Error" });
+    logUnexpectedError("Error marcando como entregado:", e);
+    const { status, body } = safeErrorResponse(e, "Error");
+    res.status(status).json(body);
   }
 }
 
@@ -795,8 +830,9 @@ export async function markReceived(req: AuthedRequest, res: Response) {
     res.json({ ok: true });
   } catch (e: any) {
     if (inventoryErrorResponse(res, e)) return;
-    console.error("Error marcando como recibido:", e);
-    res.status(400).json({ error: e?.message ?? "Error" });
+    logUnexpectedError("Error marcando como recibido:", e);
+    const { status, body } = safeErrorResponse(e, "Error");
+    res.status(status).json(body);
   }
 }
 
@@ -813,6 +849,22 @@ export async function getOrderDetails(req: AuthedRequest, res: Response) {
         customer: { select: { id: true, name: true, phone: true } },
         branch: { select: { id: true, name: true } },
         pickupBranch: { select: { id: true, name: true } },
+        shippingAddress: {
+          select: {
+            id: true,
+            recipientName: true,
+            phone: true,
+            street: true,
+            exteriorNumber: true,
+            interiorNumber: true,
+            neighborhood: true,
+            city: true,
+            state: true,
+            zipCode: true,
+            country: true,
+            references: true,
+          },
+        },
         payments: { orderBy: { id: "asc" } },
         creator: {
           select: {
@@ -880,8 +932,9 @@ export async function getOrderDetails(req: AuthedRequest, res: Response) {
 
     res.json({ order });
   } catch (e: any) {
-    console.error("Error obteniendo detalles del pedido:", e);
-    res.status(400).json({ error: e?.message ?? "Error obteniendo detalles del pedido" });
+    logUnexpectedError("Error obteniendo detalles del pedido:", e);
+    const { status, body } = safeErrorResponse(e, "Error obteniendo detalles del pedido");
+    res.status(status).json(body);
   }
 }
 
@@ -921,8 +974,9 @@ export async function listOrderItemManualReadyTimes(req: AuthedRequest, res: Res
     const times = await getAvailableManualReadyTimes(orderItemId, date);
     res.json({ times });
   } catch (e: any) {
-    console.error("Error listando horarios manuales:", e);
-    res.status(400).json({ error: e?.message ?? "Error listando horarios manuales" });
+    logUnexpectedError("Error listando horarios manuales:", e);
+    const { status, body } = safeErrorResponse(e, "Error listando horarios manuales");
+    res.status(status).json(body);
   }
 }
 
@@ -981,6 +1035,22 @@ export async function listOrders(req: AuthedRequest, res: Response) {
         customer: { select: { id: true, name: true, phone: true } },
         branch: { select: { id: true, name: true } },
         pickupBranch: { select: { id: true, name: true } },
+        shippingAddress: {
+          select: {
+            id: true,
+            recipientName: true,
+            phone: true,
+            street: true,
+            exteriorNumber: true,
+            interiorNumber: true,
+            neighborhood: true,
+            city: true,
+            state: true,
+            zipCode: true,
+            country: true,
+            references: true,
+          },
+        },
         payments: { orderBy: { id: "asc" } },
         items: {
           select: {
@@ -1009,8 +1079,9 @@ export async function listOrders(req: AuthedRequest, res: Response) {
 
     res.json({ orders });
   } catch (e: any) {
-    console.error("Error listando pedidos:", e);
-    res.status(400).json({ error: e?.message ?? "Error listando pedidos" });
+    logUnexpectedError("Error listando pedidos:", e);
+    const { status, body } = safeErrorResponse(e, "Error listando pedidos");
+    res.status(status).json(body);
   }
 }
 
@@ -1037,6 +1108,7 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
             variantRef: true,
           },
         },
+        shippingAddress: { select: { id: true } },
       },
     });
 
@@ -1236,6 +1308,25 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
     orderUpdateData.shippingType = nextShippingType;
     orderUpdateData.shippingStage = nextShippingStage;
 
+    // Si cambia a PICKUP no se toca la dirección existente (por si vuelve a
+    // cambiar a DELIVERY más adelante). Si sigue/pasa a DELIVERY: se exige
+    // dirección cuando el pedido todavía no tiene una, y se permite
+    // actualizarla (upsert) cuando el body manda un bloque shippingAddress.
+    let shippingAddressUpsertData: OrderShippingAddressData | null = null;
+    if (nextShippingType === ShippingType.DELIVERY) {
+      const hasExistingAddress = existingOrder.shippingAddress != null;
+      if (!hasExistingAddress || updates.shippingAddress !== undefined) {
+        try {
+          shippingAddressUpsertData = validateOrderShippingAddressInput(updates.shippingAddress);
+        } catch (validationError) {
+          if (validationError instanceof ShippingAddressError) {
+            return res.status(validationError.status).json({ error: validationError.message });
+          }
+          throw validationError;
+        }
+      }
+    }
+
     orderUpdateData.stage = nextStage;
 
     if (nextStage === OrderStage.DELIVERED) {
@@ -1262,6 +1353,14 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
             data: { ...orderUpdateData, version: { increment: 1 } },
           });
 
+          if (shippingAddressUpsertData) {
+            await tx.orderShippingAddress.upsert({
+              where: { orderId },
+              create: { orderId, ...shippingAddressUpsertData },
+              update: { ...shippingAddressUpsertData },
+            });
+          }
+
           const currentItems = await tx.orderItem.findMany({
             where: { orderId },
             select: { subtotal: true },
@@ -1278,11 +1377,27 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
 
           const finalTotal = subtotalBeforeTax.add(ivaAmount);
 
+          // Los pagos siguen cuadrando contra el total de PRODUCTO (sin envío):
+          // el costo de la guía se compra después de registrar el pedido y no
+          // forma parte de lo que el cliente ya pagó.
           const normalizedPayments = normalizePaymentsOrThrow({
             payments: updates.payments,
             fallbackMethod: requestedPaymentMethod ?? existingOrder.paymentMethod,
             expectedTotal: finalTotal,
           });
+
+          // Se relee bajo el lock para no perder el costo de envío si se
+          // compró una guía entre la carga del pedido y esta transacción.
+          const shippingRow = await tx.order.findUnique({
+            where: { id: orderId },
+            select: { shippingCost: true },
+          });
+          const currentShippingCost = shippingRow?.shippingCost ?? new Prisma.Decimal(0);
+          const persistedTotal = composeOrderTotalWithShipping(
+            subtotalBeforeTax,
+            ivaAmount,
+            currentShippingCost
+          );
 
           await tx.order.update({
             where: { id: orderId },
@@ -1291,7 +1406,7 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
               subtotalBeforeTax,
               hasIva: nextHasIva,
               ivaAmount,
-              total: finalTotal,
+              total: persistedTotal,
             },
           });
 
@@ -1310,7 +1425,8 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
             subtotalBeforeTax: subtotalBeforeTax.toString(),
             hasIva: nextHasIva,
             ivaAmount: ivaAmount.toString(),
-            total: finalTotal.toString(),
+            shippingCost: currentShippingCost.toString(),
+            total: persistedTotal.toString(),
           };
         },
         {
@@ -1342,6 +1458,22 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
           customer: { select: { id: true, name: true, phone: true } },
           branch: { select: { id: true, name: true } },
           pickupBranch: { select: { id: true, name: true } },
+          shippingAddress: {
+            select: {
+              id: true,
+              recipientName: true,
+              phone: true,
+              street: true,
+              exteriorNumber: true,
+              interiorNumber: true,
+              neighborhood: true,
+              city: true,
+              state: true,
+              zipCode: true,
+              country: true,
+              references: true,
+            },
+          },
           payments: { orderBy: { id: "asc" } },
           creator: { select: { id: true, name: true, username: true, role: true } },
           items: {
@@ -1803,6 +1935,19 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
           })),
         });
 
+        // Se relee bajo el lock que ya tomó applyInventoryToOrderEdit para no
+        // perder el costo de envío al reeditar items de un pedido con guía.
+        const shippingRow = await tx.order.findUnique({
+          where: { id: orderId },
+          select: { shippingCost: true },
+        });
+        const currentShippingCost = shippingRow?.shippingCost ?? new Prisma.Decimal(0);
+        const persistedTotal = composeOrderTotalWithShipping(
+          subtotalBeforeTax,
+          ivaAmount,
+          currentShippingCost
+        );
+
         await tx.order.update({
           where: { id: orderId },
           data: {
@@ -1811,10 +1956,18 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
             subtotalBeforeTax,
             hasIva: nextHasIva,
             ivaAmount,
-            total: finalTotal,
+            total: persistedTotal,
             version: { increment: 1 },
           },
         });
+
+        if (shippingAddressUpsertData) {
+          await tx.orderShippingAddress.upsert({
+            where: { orderId },
+            create: { orderId, ...shippingAddressUpsertData },
+            update: { ...shippingAddressUpsertData },
+          });
+        }
 
         await tx.orderPayment.deleteMany({ where: { orderId } });
         await tx.orderPayment.createMany({
@@ -1915,7 +2068,8 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
           subtotalBeforeTax: subtotalBeforeTax.toString(),
           hasIva: nextHasIva,
           ivaAmount: ivaAmount.toString(),
-          total: finalTotal.toString(),
+          shippingCost: currentShippingCost.toString(),
+          total: persistedTotal.toString(),
         };
       },
       {
@@ -1947,6 +2101,22 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
         customer: { select: { id: true, name: true, phone: true } },
         branch: { select: { id: true, name: true } },
         pickupBranch: { select: { id: true, name: true } },
+        shippingAddress: {
+          select: {
+            id: true,
+            recipientName: true,
+            phone: true,
+            street: true,
+            exteriorNumber: true,
+            interiorNumber: true,
+            neighborhood: true,
+            city: true,
+            state: true,
+            zipCode: true,
+            country: true,
+            references: true,
+          },
+        },
         payments: { orderBy: { id: "asc" } },
         creator: { select: { id: true, name: true, username: true, role: true } },
         items: {
@@ -1999,8 +2169,9 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
     res.json(result);
   } catch (e: any) {
     if (inventoryErrorResponse(res, e)) return;
-    console.error("Error actualizando pedido:", e);
-    res.status(400).json({ error: e?.message ?? "Error actualizando pedido" });
+    logUnexpectedError("Error actualizando pedido:", e);
+    const { status, body } = safeErrorResponse(e, "Error actualizando pedido");
+    res.status(status).json(body);
   }
 }
 
@@ -2081,14 +2252,31 @@ export async function cancelOrder(req: AuthedRequest, res: Response) {
       existingOrder.pickupBranchId || undefined
     );
 
+    // Fuera de la transacción de cancelación (que ya terminó con éxito): a
+    // diferencia de buyShipmentForOrder, aquí no hay riesgo de duplicar
+    // dinero real, así que no hace falta mantener ningún lock de fila
+    // mientras dura la llamada HTTP a Envia. Si Envia no puede cancelar la
+    // guía (ya recogida, fuera de ventana, etc.), la cancelación del pedido
+    // en SIGNA ya es definitiva igual — solo se informa la advertencia.
+    let shipmentCancellation: Awaited<ReturnType<typeof cancelShipmentForOrder>> | null = null;
+    try {
+      shipmentCancellation = await cancelShipmentForOrder(orderId);
+    } catch (shipmentError) {
+      logUnexpectedError("Error cancelando la guía de envío en Envia:", shipmentError);
+    }
+
     res.json({
       order: cancellationResult.order,
       ...(cancellationResult.idempotent ? { idempotent: true } : {}),
+      ...(shipmentCancellation?.attempted && !shipmentCancellation.cancelled
+        ? { shipmentCancellationWarning: shipmentCancellation.reason }
+        : {}),
     });
   } catch (e: any) {
     if (inventoryErrorResponse(res, e)) return;
-    console.error("Error cancelando pedido:", e);
-    res.status(400).json({ error: e?.message ?? "Error cancelando pedido" });
+    logUnexpectedError("Error cancelando pedido:", e);
+    const { status, body } = safeErrorResponse(e, "Error cancelando pedido");
+    res.status(status).json(body);
   }
 }
 
@@ -2110,6 +2298,14 @@ export async function deleteOrder(req: AuthedRequest, res: Response) {
 
     if (!existingOrder) return res.status(404).json({ error: "Pedido no encontrado" });
 
+    // Lectura simple, sin lock: hay que capturar el Shipment activo ANTES de
+    // borrar — el borrado duro del Order lo arrastra en cascada, así que
+    // después de la transacción ya no quedará ninguna fila que consultar.
+    const activeShipment = await prisma.shipment.findFirst({
+      where: { orderId, status: ShipmentStatus.PURCHASED },
+      select: { carrier: true, trackingNumber: true },
+    });
+
     const result = await prisma.$transaction(async (tx) => {
       await lockOrderProductionScheduling(tx, orderId);
       const fileCleanup = await cleanupOrderFilesForHardDelete(tx, orderId);
@@ -2129,17 +2325,33 @@ export async function deleteOrder(req: AuthedRequest, res: Response) {
     const events = orderEvents(io);
     events.orderDeleted(orderId, existingOrder.branchId, existingOrder.pickupBranchId || undefined);
 
+    // Fuera de la transacción, ya con el borrado definitivo: si había una
+    // guía comprada, se avisa a Envia para no dejarla viva y pagada sin un
+    // pedido correspondiente en SIGNA. Nunca bloquea ni revierte el borrado.
+    let shipmentCancellation: Awaited<ReturnType<typeof cancelKnownEnviaShipment>> | null = null;
+    if (activeShipment) {
+      try {
+        shipmentCancellation = await cancelKnownEnviaShipment(activeShipment);
+      } catch (shipmentError) {
+        logUnexpectedError("Error cancelando la guía de envío en Envia:", shipmentError);
+      }
+    }
+
     res.json({
       success: true,
       message: "Pedido eliminado permanentemente",
+      ...(shipmentCancellation?.attempted && !shipmentCancellation.cancelled
+        ? { shipmentCancellationWarning: shipmentCancellation.reason }
+        : {}),
     });
   } catch (e: any) {
     if (e instanceof OrderFileCleanupError) {
       return res.status(e.status).json({ code: e.code, error: e.message });
     }
     if (inventoryErrorResponse(res, e)) return;
-    console.error("Error eliminando pedido:", e);
-    res.status(400).json({ error: e?.message ?? "Error eliminando pedido" });
+    logUnexpectedError("Error eliminando pedido:", e);
+    const { status, body } = safeErrorResponse(e, "Error eliminando pedido");
+    res.status(status).json(body);
   }
 }
 
@@ -2160,6 +2372,7 @@ export async function createOrder(req: AuthedRequest, res: Response) {
       notes?: string | null;
       hasIva?: boolean;
       items: CreateOrderItemInput[];
+      shippingAddress?: unknown;
     };
 
     const authUser = req.auth;
@@ -2169,6 +2382,18 @@ export async function createOrder(req: AuthedRequest, res: Response) {
     }
     if (!canMutateCommercialOrders(authUser.role)) {
       return res.status(403).json({ error: "No autorizado para crear pedidos" });
+    }
+
+    let shippingAddressData: OrderShippingAddressData | null = null;
+    if (body.shippingType === "DELIVERY") {
+      try {
+        shippingAddressData = validateOrderShippingAddressInput(body.shippingAddress);
+      } catch (validationError) {
+        if (validationError instanceof ShippingAddressError) {
+          return res.status(validationError.status).json({ error: validationError.message });
+        }
+        throw validationError;
+      }
     }
 
     let registerBranchId: number;
@@ -2420,6 +2645,15 @@ export async function createOrder(req: AuthedRequest, res: Response) {
         select: { id: true },
       });
 
+      if (shippingAddressData) {
+        await tx.orderShippingAddress.create({
+          data: {
+            orderId: order.id,
+            ...shippingAddressData,
+          },
+        });
+      }
+
       let subtotalBeforeTax = new Prisma.Decimal("0");
       const createdInventoryItems: Array<{
         orderItemId: number;
@@ -2643,6 +2877,9 @@ export async function createOrder(req: AuthedRequest, res: Response) {
         ? subtotalBeforeTax.mul(new Prisma.Decimal("0.16"))
         : new Prisma.Decimal("0");
 
+      // Un pedido recién creado nunca tiene guía comprada todavía, así que
+      // shippingCost es 0 por definición y el total de producto ya es el total
+      // final. El envío se suma después, al comprar la guía (shipping.service).
       const finalTotal = subtotalBeforeTax.add(ivaAmount);
       const normalizedPayments = normalizePaymentsOrThrow({
         payments: body.payments,
@@ -2709,6 +2946,7 @@ export async function createOrder(req: AuthedRequest, res: Response) {
         customer: true,
         branch: true,
         pickupBranch: true,
+        shippingAddress: true,
         payments: { orderBy: { id: "asc" } },
         creator: true,
         items: {
@@ -2755,8 +2993,9 @@ export async function createOrder(req: AuthedRequest, res: Response) {
       }
     }
     if (inventoryErrorResponse(res, e)) return;
-    console.error("Error creando orden:", e);
-    res.status(400).json({ error: e?.message ?? "Error creando orden" });
+    logUnexpectedError("Error creando orden:", e);
+    const { status, body } = safeErrorResponse(e, "Error creando orden");
+    res.status(status).json(body);
   }
 }
 
@@ -2869,10 +3108,27 @@ export async function listDeliveredOrders(req: AuthedRequest, res: Response) {
         deliveredAt: true,
         createdAt: true,
         total: true,
+        shippingCost: true,
         notes: true,
         customer: { select: { id: true, name: true, phone: true } },
         branch: { select: { id: true, name: true } },
         pickupBranch: { select: { id: true, name: true } },
+        shippingAddress: {
+          select: {
+            id: true,
+            recipientName: true,
+            phone: true,
+            street: true,
+            exteriorNumber: true,
+            interiorNumber: true,
+            neighborhood: true,
+            city: true,
+            state: true,
+            zipCode: true,
+            country: true,
+            references: true,
+          },
+        },
         creator: { select: { id: true, name: true, username: true, role: true } },
         items: {
           select: {
@@ -2903,7 +3159,8 @@ export async function listDeliveredOrders(req: AuthedRequest, res: Response) {
 
     res.json({ orders });
   } catch (error: any) {
-    console.error("Error listando pedidos entregados:", error);
-    res.status(400).json({ error: error?.message ?? "Error listando pedidos entregados" });
+    logUnexpectedError("Error listando pedidos entregados:", error);
+    const { status, body } = safeErrorResponse(error, "Error listando pedidos entregados");
+    res.status(status).json(body);
   }
 }

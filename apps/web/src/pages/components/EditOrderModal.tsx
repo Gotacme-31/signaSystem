@@ -144,7 +144,9 @@ interface EditOrderModalProps {
   isOpen: boolean;
   onClose: () => void;
   orderId: number;
-  onSuccess: () => void;
+  // warning: si el pedido se eliminó pero no se pudo cancelar la guía en
+  // Envia, el motivo real — nunca bloquea el borrado, solo se informa.
+  onSuccess: (warning?: string) => void;
   userRole: string;
   onVerifyPassword: (callback: () => void) => void;
 }
@@ -825,8 +827,8 @@ export default function EditOrderModal({
     setSaving(true);
     setError(null);
     try {
-      await deleteOrder(orderId);
-      onSuccess();
+      const result = await deleteOrder(orderId);
+      onSuccess(result.shipmentCancellationWarning);
       onClose();
     } catch (err: any) {
       setError(err?.message || "Error al eliminar pedido");

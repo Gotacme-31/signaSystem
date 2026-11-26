@@ -18,11 +18,12 @@ import {
   type OrderFileMetadata,
 } from "../api/orderFiles";
 import { useAuth } from "../auth/useAuth";
+import { ApiError, friendlyErrorMessage } from "../api/http";
 import AdminShell from "../components/admin/AdminShell";
 import EditOrderModal from "./components/EditOrderModal";
 import PasswordVerifyModal from "./components/PasswordVerifyModal";
 import TicketReceipt, { TICKET_RECEIPT_WIDTH_PX, type TicketReceiptOrder } from "./components/TicketReceipt";
-import { User, ChevronDown, ChevronUp, Clock, Paperclip, Upload, Download, Trash2, Loader2, Clipboard } from "lucide-react";
+import { User, ChevronDown, ChevronUp, Clock, Paperclip, Upload, Download, Trash2, Loader2, Clipboard, AlertCircle, Truck } from "lucide-react";
 import { useOrderEvents } from "../hooks/useSocket";
 import { useSocket } from "../contexts/SocketContext";
 import {
@@ -44,6 +45,8 @@ import {
 } from "../lib/activeOrders";
 import { canCopyTracking, canRegenerateTracking } from "../lib/trackingPermissions";
 import { isOrderVisibleForProductionUser } from "../lib/productionOrderVisibility";
+import OrderShippingPanel from "./components/OrderShippingPanel";
+import type { OrderShipmentSummary } from "../api/shipping";
 import {
   copyOrderTracking,
   currentTrackingUrlForOrder,
@@ -200,6 +203,7 @@ function formatDateTimeNow() {
 type TicketImageAction = "copy" | "download";
 
 function errorMessage(error: unknown, fallback: string) {
+  if (error instanceof ApiError) return friendlyErrorMessage(error, fallback);
   return error instanceof Error ? error.message : fallback;
 }
 
@@ -448,6 +452,13 @@ function printTicket(order: any) {
             </div>
           ` : ""}
 
+          ${Number((order as any).shippingCost ?? 0) > 0 ? `
+            <div class="kv" style="display:flex;justify-content:space-between;">
+              <span><b>Envío:</b></span>
+              <span>$${money2((order as any).shippingCost)}</span>
+            </div>
+          ` : ""}
+
           <div class="total noBreak">
             TOTAL: $${money2(total)}
           </div>
@@ -562,8 +573,8 @@ export default function ActiveOrders() {
       const files = await getOrderFiles(orderId);
       setOrderFilesByOrderId(prev => ({ ...prev, [orderId]: files }));
       syncOrderFileSummary(orderId, files);
-    } catch (e: any) {
-      setError(e?.message ?? "Error cargando archivos del pedido");
+    } catch (e: unknown) {
+      setError(errorMessage(e, "Error cargando archivos del pedido"));
     } finally {
       setLoadingFilesOrderId(null);
     }
@@ -609,9 +620,9 @@ export default function ActiveOrders() {
       socketMutationsRef.current = socketMutationsRef.current.filter(
         (mutation) => mutation.version > socketVersionAtResponse
       );
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (!isLatestActiveOrdersRequest(requestId, loadRequestIdRef.current)) return;
-      setError(e?.message ?? "Error cargando pedidos");
+      setError(errorMessage(e, "Error cargando pedidos"));
     } finally {
       if (isLatestActiveOrdersRequest(requestId, loadRequestIdRef.current)) {
         setLoading(false);
@@ -631,6 +642,17 @@ export default function ActiveOrders() {
       return () => clearTimeout(timer);
     }
   }, [user, isConnected, load]);
+
+  const wasConnectedRef = useRef(isConnected);
+
+  useEffect(() => {
+    const wasConnected = wasConnectedRef.current;
+    wasConnectedRef.current = isConnected;
+    if (isConnected && !wasConnected) {
+      // Se reconectó después de estar caído: puede haber eventos perdidos mientras tanto.
+      void load();
+    }
+  }, [isConnected, load]);
 
   const filtered = useMemo(
     () => filterActiveOrders(orders, { query: q, deliveryFilter, exactDay }),
@@ -736,8 +758,8 @@ export default function ActiveOrders() {
       await loadOrderFiles(orderId);
       setNotification(`Archivo agregado al pedido #${orderId}`);
       setTimeout(() => setNotification(null), 2500);
-    } catch (e: any) {
-      setError(e?.message ?? "Error subiendo archivo");
+    } catch (e: unknown) {
+      setError(errorMessage(e, "Error subiendo archivo"));
     } finally {
       setUploadingOrderId(null);
     }
@@ -749,8 +771,8 @@ export default function ActiveOrders() {
     try {
       await downloadOrderFile(orderId, fileId, originalName);
       await loadOrderFiles(orderId);
-    } catch (e: any) {
-      setError(e?.message ?? "Error descargando archivo");
+    } catch (e: unknown) {
+      setError(errorMessage(e, "Error descargando archivo"));
     } finally {
       setDownloadingFileId(null);
     }
@@ -764,8 +786,8 @@ export default function ActiveOrders() {
       await loadOrderFiles(orderId);
       setNotification(`Archivo eliminado del pedido #${orderId}`);
       setTimeout(() => setNotification(null), 2500);
-    } catch (e: any) {
-      setError(e?.message ?? "Error eliminando archivo");
+    } catch (e: unknown) {
+      setError(errorMessage(e, "Error eliminando archivo"));
     } finally {
       setDeletingFileId(null);
     }
@@ -1057,6 +1079,14 @@ export default function ActiveOrders() {
                   </svg>
                   Nueva Orden
                 </button>
+
+                <button
+                  onClick={() => navigate("/recolecciones")}
+                  className="px-5 py-2.5 bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors flex items-center gap-2 shadow-sm"
+                >
+                  <Truck className="w-5 h-5" />
+                  Recolecciones
+                </button>
               </>
             )}
 
@@ -1231,7 +1261,14 @@ export default function ActiveOrders() {
           const isExpanded = expandedOrders.has(o.id);
           const registrationTime = o.createdAt ? formatTime(o.createdAt) : null;
           const activeFileCount = (o.files ?? []).filter((file: any) => file.status === "ACTIVE").length;
+          const needsShippingPurchase =
+            isDelivery &&
+            o.stage === "READY" &&
+            !(o.shipments as OrderShipmentSummary[] | undefined)?.some((s) => s.status === "PURCHASED");
           const orderFiles = orderFilesByOrderId[o.id] ?? [];
+          // La guía de envío (SHIPPING_LABEL) ya se descarga desde el panel
+          // "Envío nacional" — no duplicarla en la lista general de archivos.
+          const visibleFiles = orderFiles.filter((file) => file.type !== "SHIPPING_LABEL");
 
           return (
             <div key={o.id} className="bg-white rounded-2xl shadow-md overflow-hidden hover:shadow-lg transition-shadow duration-200">
@@ -1252,6 +1289,15 @@ export default function ActiveOrders() {
                           }`}></span>
                         {stageLabel(o.stage)}
                       </span>
+                      {needsShippingPurchase && (
+                        <span
+                          title="Pendiente: comprar guía de envío"
+                          className="text-xs px-3 py-1 rounded-full border inline-flex items-center gap-1.5 bg-amber-100 border-amber-400 text-amber-800 font-semibold"
+                        >
+                          <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
+                          Falta guía
+                        </span>
+                      )}
                       {!isProduction && (
                         <span
                           className={`text-xs px-3 py-1 rounded-full border inline-flex items-center gap-1.5 ${o.hasIva
@@ -1329,8 +1375,8 @@ export default function ActiveOrders() {
                           try {
                             await deliverOrder(o.id);
                             await load();
-                          } catch (e: any) {
-                            setError(e?.message ?? "Error entregando pedido");
+                          } catch (e: unknown) {
+                            setError(errorMessage(e, "Error entregando pedido"));
                           } finally {
                             setLoadingOrderId(null);
                           }
@@ -1393,6 +1439,15 @@ export default function ActiveOrders() {
                               </>
                             )}
 
+                            {Number(o.shippingCost ?? 0) > 0 && (
+                              <div className="text-sm flex justify-between">
+                                <span className="text-gray-600">Envío (sin IVA):</span>
+                                <span className="font-semibold text-emerald-700">
+                                  +${money(o.shippingCost)}
+                                </span>
+                              </div>
+                            )}
+
                             <div className="text-lg font-bold flex justify-between">
                               <span>Total:</span>
                               <span className="text-blue-700">${money(total)}</span>
@@ -1453,6 +1508,19 @@ export default function ActiveOrders() {
                     </div>
                   )}
 
+                  {isDelivery && (
+                    <OrderShippingPanel
+                      orderId={o.id}
+                      activeShipment={
+                        (o.shipments as OrderShipmentSummary[] | undefined)?.find(
+                          (shipment) => shipment.status === "PURCHASED"
+                        ) ?? null
+                      }
+                      onPurchased={() => void load()}
+                      isOrderReady={o.stage === "READY"}
+                    />
+                  )}
+
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                       <div className="flex items-center gap-2">
@@ -1490,13 +1558,13 @@ export default function ActiveOrders() {
                         <Loader2 className="w-4 h-4 animate-spin" />
                         Cargando archivos...
                       </div>
-                    ) : orderFiles.length === 0 ? (
+                    ) : visibleFiles.length === 0 ? (
                       <div className="text-sm text-gray-500 bg-white border border-dashed border-slate-300 rounded-lg p-3">
                         Este pedido no tiene archivos cargados.
                       </div>
                     ) : (
                       <div className="space-y-2">
-                        {orderFiles.map((file) => {
+                        {visibleFiles.map((file) => {
                           const isActiveFile = file.status === "ACTIVE";
                           const isDeleting = deletingFileId === file.id;
                           const isDownloading = downloadingFileId === file.id;
@@ -1639,8 +1707,8 @@ export default function ActiveOrders() {
                                   try {
                                     await nextOrderItemStep(it.id);
                                     await load();
-                                  } catch (e: any) {
-                                    setError(e?.message ?? "Error avanzando paso");
+                                  } catch (e: unknown) {
+                                    setError(errorMessage(e, "Error avanzando paso"));
                                   } finally {
                                     setLoadingItemId(null);
                                   }
@@ -1751,7 +1819,14 @@ export default function ActiveOrders() {
           setEditingBranchName("");
         }}
         orderId={editingOrderId!}
-        onSuccess={load}
+        onSuccess={(warning) => {
+          void load();
+          // El pedido ya se guardó/eliminó de todas formas: esto solo informa.
+          if (warning) {
+            setNotification(`El pedido se eliminó, pero no se pudo cancelar la guía en Envia: ${warning}`);
+            setTimeout(() => setNotification(null), 6000);
+          }
+        }}
         userRole={user?.role || ""}
         onVerifyPassword={(callback) => {
           setPendingEditAction(() => callback);

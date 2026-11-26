@@ -51,3 +51,29 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 
   return res.json() as Promise<T>;
 }
+
+export const GENERIC_ERROR_MESSAGE = "Ocurrió un error. Intenta de nuevo o contacta a soporte.";
+
+// Errores de negocio (status 4xx con mensaje en español pensado para mostrarse) conservan su
+// mensaje. Los errores sin code reconocido que vienen de un 500 genérico, o con
+// code === "INTERNAL_ERROR", se reemplazan por un mensaje amigable para no exponer detalles
+// técnicos del servidor (Prisma, stack traces, rutas de archivos, etc.).
+export function friendlyErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) {
+    if (error.status >= 500 || error.code === "INTERNAL_ERROR") {
+      return GENERIC_ERROR_MESSAGE;
+    }
+    return error.message || fallback;
+  }
+  return fallback;
+}
+
+// A diferencia de friendlyErrorMessage, nunca sustituye el mensaje por el
+// genérico: lo usan flujos (compra/cotización de envío) donde el backend ya
+// cura mensajes seguros para 5xx (Envia caído, Envia rechazó la solicitud,
+// ENVIA_API_TOKEN no configurado) y ocultarlos deja al staff sin el motivo
+// real para reintentar o escalar.
+export function apiErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) return error.message || fallback;
+  return error instanceof Error ? error.message : fallback;
+}

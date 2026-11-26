@@ -7,6 +7,8 @@ import productsRoutes from "./routes/products";
 import catalogRoutes from "./routes/catalog.routes";
 import customerRoutes from "./routes/customer.routes";
 import orderRoutes from "./routes/order.routes";
+import shippingRoutes, { shippingDraftRouter } from "./routes/shipping.routes";
+import addressLookupRoutes from "./routes/address-lookup.routes";
 import productionScheduleRoutes from "./routes/production-schedule.routes";
 import { prisma } from "./lib/prisma";
 import adminRouter from "./routes/admin.routes";
@@ -18,6 +20,8 @@ import { setupSocket } from "./socket";
 import http from "http";
 import { startOrderFileCleanupJob } from "./jobs/order-file-cleanup.job";
 import { startProductionBatchCleanupJob } from "./jobs/production-batch-cleanup.job";
+import { startEnviaPickupCheckJob } from "./jobs/envia-pickup-check.job";
+import { errorHandler } from "./middlewares/error-handler";
 
 const app = express();
 // Railway termina el proxy público antes de llegar a Express. Con un único
@@ -57,6 +61,9 @@ app.use("/products", productsRoutes);
 app.use(catalogRoutes);
 app.use(customerRoutes);
 app.use("/orders", orderRoutes);
+app.use("/orders", shippingRoutes);
+app.use("/shipping", shippingDraftRouter);
+app.use("/addresses", addressLookupRoutes);
 app.use("/production-schedule", productionScheduleRoutes);
 app.use("/pricing", branchPricingRoutes);
 app.use("/admin", adminRouter);
@@ -82,6 +89,10 @@ app.get("/__whoami", (_req, res) =>
   res.json({ ok: true, version: "NEW-ROUTES-2026-01-26" })
 );
 
+// Debe ir al final de la cadena de middlewares: captura cualquier excepción
+// no manejada por los catch específicos de rutas/controllers/services.
+app.use(errorHandler);
+
 const PORT = Number(process.env.PORT || 3001);
 
 async function startServer() {
@@ -97,6 +108,7 @@ async function startServer() {
     });
     startOrderFileCleanupJob();
     startProductionBatchCleanupJob();
+    startEnviaPickupCheckJob(io);
   } catch (err) {
     console.error("❌ Error conectando Prisma:", err);
     process.exit(1);

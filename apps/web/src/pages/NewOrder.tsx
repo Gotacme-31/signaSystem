@@ -3,8 +3,10 @@ import { useAuth } from "../auth/useAuth";
 import { getOrderBranches, getOrderBranchProducts } from "../api/pricing";
 import { getCustomerById, searchCustomers } from "../api/customers";
 import { createOrder } from "../api/orders";
-import { ApiError } from "../api/http";
+import { ApiError, friendlyErrorMessage } from "../api/http";
 import { uploadOrderFile } from "../api/orderFiles";
+import { quoteDraftShipping, type QuotedRate } from "../api/shipping";
+import { useZipCodeLookup } from "../hooks/useZipCodeLookup";
 import {
   previewProductionSchedule,
 } from "../api/productionScheduling";
@@ -30,7 +32,9 @@ import {
   TrendingUp,
   Paperclip,
   Upload,
-  X
+  X,
+  MapPin,
+  Loader2
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -152,7 +156,7 @@ type SelectedParam = {
 };
 
 type PaymentSplit = {
-  method: "CASH" | "TRANSFER" | "CARD";
+  method: "" | "CASH" | "TRANSFER" | "CARD";
   amount: number;
   reference?: string;
 };
@@ -246,7 +250,30 @@ export default function NewOrder() {
   const [schedulePreviewRefreshToken, setSchedulePreviewRefreshToken] = useState(0);
   const [showTimeDropdown, setShowTimeDropdown] = useState(false);
   const [shippingType, setShippingType] = useState<"PICKUP" | "DELIVERY">("PICKUP");
-  const [payments, setPayments] = useState<PaymentSplit[]>([{ method: "TRANSFER", amount: 0 }]);
+  const [shippingAddress, setShippingAddress] = useState({
+    recipientName: "",
+    phone: "",
+    street: "",
+    exteriorNumber: "",
+    interiorNumber: "",
+    neighborhood: "",
+    city: "",
+    state: "",
+    zipCode: "",
+    references: "",
+  });
+  const shippingAddressZipLookup = useZipCodeLookup(shippingAddress.zipCode);
+  const [shippingDimensions, setShippingDimensions] = useState({
+    weightKg: "",
+    lengthCm: "",
+    widthCm: "",
+    heightCm: "",
+  });
+  const [shippingRates, setShippingRates] = useState<QuotedRate[] | null>(null);
+  const [selectedShippingRate, setSelectedShippingRate] = useState<QuotedRate | null>(null);
+  const [quotingShipping, setQuotingShipping] = useState(false);
+  const [shippingQuoteError, setShippingQuoteError] = useState<string | null>(null);
+  const [payments, setPayments] = useState<PaymentSplit[]>([{ method: "", amount: 0 }]);
   const [hasIva, setHasIva] = useState(false);
   const [notes, setNotes] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -444,6 +471,76 @@ export default function NewOrder() {
     return null;
   }
 
+  function validateShippingAddress(): string | null {
+    if (shippingType !== "DELIVERY") return null;
+    if (!shippingAddress.recipientName.trim()) return "Nombre de quien recibe es requerido";
+    if (!shippingAddress.phone.trim()) return "Teléfono de contacto es requerido";
+    if (!shippingAddress.street.trim()) return "Calle es requerida";
+    if (!shippingAddress.exteriorNumber.trim()) return "Número exterior es requerido";
+    if (!shippingAddress.neighborhood.trim()) return "Colonia es requerida";
+    if (!shippingAddress.city.trim()) return "Ciudad es requerida";
+    if (!shippingAddress.state.trim()) return "Estado es requerido";
+    if (!shippingAddress.zipCode.trim()) return "Código postal es requerido";
+    return null;
+  }
+
+  useEffect(() => {
+    if (!shippingAddressZipLookup.result?.found) return;
+    const { city, state } = shippingAddressZipLookup.result;
+    setShippingAddress((prev) => ({
+      ...prev,
+      city: city ?? prev.city,
+      state: state ?? prev.state,
+    }));
+  }, [shippingAddressZipLookup.result]);
+
+  function parsedShippingDimensions() {
+    return {
+      weightKg: Number(shippingDimensions.weightKg),
+      lengthCm: Number(shippingDimensions.lengthCm),
+      widthCm: Number(shippingDimensions.widthCm),
+      heightCm: Number(shippingDimensions.heightCm),
+    };
+  }
+
+  const shippingDimensionsComplete = Object.values(parsedShippingDimensions()).every(
+    (value) => Number.isFinite(value) && value > 0
+  );
+
+  async function handleQuoteShipping() {
+    if (!branchId) return;
+    setShippingQuoteError(null);
+    setShippingRates(null);
+    setSelectedShippingRate(null);
+    setQuotingShipping(true);
+    try {
+      const result = await quoteDraftShipping(
+        branchId,
+        {
+          recipientName: shippingAddress.recipientName.trim(),
+          phone: shippingAddress.phone.trim(),
+          street: shippingAddress.street.trim(),
+          exteriorNumber: shippingAddress.exteriorNumber.trim(),
+          interiorNumber: shippingAddress.interiorNumber.trim() || null,
+          neighborhood: shippingAddress.neighborhood.trim(),
+          city: shippingAddress.city.trim(),
+          state: shippingAddress.state.trim(),
+          zipCode: shippingAddress.zipCode.trim(),
+          references: shippingAddress.references.trim() || null,
+        },
+        parsedShippingDimensions()
+      );
+      setShippingRates(result.rates);
+      if (result.rates.length === 0) {
+        setShippingQuoteError("Envia.com no devolvió tarifas para estas medidas y direcciones.");
+      }
+    } catch (e) {
+      setShippingQuoteError(friendlyErrorMessage(e, "Error cotizando el envío"));
+    } finally {
+      setQuotingShipping(false);
+    }
+  }
+
   useEffect(() => {
     if (!user) return;
 
@@ -457,7 +554,7 @@ export default function NewOrder() {
     (async () => {
       const b = await getOrderBranches();
       setBranches(b.filter((x: any) => x.isActive));
-    })().catch((e) => setErr(e.message));
+    })().catch((e) => setErr(friendlyErrorMessage(e, "Error cargando sucursales")));
   }, [user]);
 
   useEffect(() => {
@@ -601,7 +698,7 @@ export default function NewOrder() {
         ));
       } catch (e: any) {
         if (!isLatestOrderCatalogRequest(requestId, catalogRequestIdRef.current)) return;
-        setErr(e.message ?? "Error cargando catálogo");
+        setErr(friendlyErrorMessage(e, "Error cargando catálogo"));
       } finally {
         if (isLatestOrderCatalogRequest(requestId, catalogRequestIdRef.current)) {
           setLoadingCatalog(false);
@@ -833,6 +930,11 @@ export default function NewOrder() {
     const allPositive = payments.every((p) => Number.isFinite(p.amount) && p.amount > 0);
     return allPositive && Math.abs(paymentDiff) <= 0.01;
   }, [payments, paymentDiff]);
+
+  const allPaymentMethodsSelected = useMemo(
+    () => payments.every((p) => p.method !== ""),
+    [payments]
+  );
 
   const canAddMorePayments = payments.length < 3;
 
@@ -1347,7 +1449,7 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
     setCustomerNumber("");
     setSearchQuery("");
     setOrderFiles([]);
-    setPayments([{ method: "CASH", amount: 0 }]);
+    setPayments([{ method: "", amount: 0 }]);
     setSchedulePreviewError(null);
     setSchedulePreviewLoading(false);
     setLatestDeliveryEstimate(null);
@@ -1355,6 +1457,24 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
     deliveryModeRef.current = "AUTO";
     setDeliveryMode("AUTO");
     schedulePreviewRequestRef.current += 1;
+    setShippingDimensions({ weightKg: "", lengthCm: "", widthCm: "", heightCm: "" });
+    setShippingRates(null);
+    setSelectedShippingRate(null);
+    setShippingQuoteError(null);
+    setQuotingShipping(false);
+    setShippingType("PICKUP");
+    setShippingAddress({
+      recipientName: "",
+      phone: "",
+      street: "",
+      exteriorNumber: "",
+      interiorNumber: "",
+      neighborhood: "",
+      city: "",
+      state: "",
+      zipCode: "",
+      references: "",
+    });
   }
 
   async function saveOrder() {
@@ -1374,6 +1494,12 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
       return;
     }
 
+    const shippingAddressError = validateShippingAddress();
+    if (shippingAddressError) {
+      setErr(`Dirección de envío: ${shippingAddressError}`);
+      return;
+    }
+
     if (!items.length) {
       setErr("Agrega al menos un producto");
       return;
@@ -1381,6 +1507,11 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
 
     if (items.some((item) => item.isCustomProduct) && customProductTemplateId === null) {
       setErr("Producto Libre no está disponible para esta sucursal");
+      return;
+    }
+
+    if (!allPaymentMethodsSelected) {
+      setErr("Selecciona la forma de pago antes de crear el pedido");
       return;
     }
 
@@ -1441,6 +1572,20 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
         pickupBranchId: pickupBranchId ?? branchId,
         branchId,
         shippingType,
+        shippingAddress: shippingType === "DELIVERY"
+          ? {
+              recipientName: shippingAddress.recipientName.trim(),
+              phone: shippingAddress.phone.trim(),
+              street: shippingAddress.street.trim(),
+              exteriorNumber: shippingAddress.exteriorNumber.trim(),
+              interiorNumber: shippingAddress.interiorNumber.trim() || null,
+              neighborhood: shippingAddress.neighborhood.trim(),
+              city: shippingAddress.city.trim(),
+              state: shippingAddress.state.trim(),
+              zipCode: shippingAddress.zipCode.trim(),
+              references: shippingAddress.references.trim() || null,
+            }
+          : undefined,
         paymentMethod: payments[0]?.method ?? "CASH",
         payments: payments.map((p) => ({
           method: p.method,
@@ -1495,9 +1640,14 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
 
       resetOrderForm();
 
+      const warnings: string[] = [];
       if (uploadFailures.length > 0) {
+        warnings.push(`Pedido creado, pero no se pudieron subir algunos archivos. ${uploadFailures.join(" | ")}`);
+      }
+
+      if (warnings.length > 0) {
         setMsg(`Pedido #${r.orderId} creado. Total: $${Number(r.total).toFixed(2)}`);
-        setErr(`Pedido creado, pero no se pudieron subir algunos archivos. ${uploadFailures.join(" | ")}`);
+        setErr(warnings.join(" "));
         return;
       }
 
@@ -1510,7 +1660,7 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
       ) {
         setCatalogRefreshKey((current) => current + 1);
       }
-      setErr(e.message ?? "Error creando pedido");
+      setErr(friendlyErrorMessage(e, "Error creando pedido"));
     } finally {
       setSaving(false);
     }
@@ -1520,6 +1670,7 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
     branches.find((b) => b.id === branchId)?.name ?? (branchId ? `Sucursal #${branchId}` : "");
 
   const dateTimeError = validateDateTime(deliveryDate, deliveryTime);
+  const shippingAddressError = validateShippingAddress();
 
   useEffect(() => {
     const handleClickOutside = () => {
@@ -1533,6 +1684,8 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
       };
     }
   }, [showTimeDropdown]);
+
+  const isSubmitDisabled = saving || waitingForCurrentAutoPreview || !customer || items.length === 0 || !!dateTimeError || !!shippingAddressError || !paymentsAreValid || !allPaymentMethodsSelected;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 p-4 md:p-6">
@@ -2401,6 +2554,9 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
                           onChange={(e) => changePaymentMethod(index, e.target.value as PaymentSplit["method"])}
                           className="col-span-5 px-2 py-2 border border-gray-300 rounded-lg"
                         >
+                          <option value="" disabled>
+                            Selecciona...
+                          </option>
                           {PAYMENT_METHODS.map((method) => {
                             const usedByOther = payments.some((p, i) => i !== index && p.method === method);
                             const label =
@@ -2456,6 +2612,208 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
                 </div>
               </div>
             </div>
+
+            {shippingType === "DELIVERY" && (
+              <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6">
+                <div className="flex items-center gap-2 mb-4">
+                  <MapPin className="w-4 h-4 text-gray-500" />
+                  <label className="block text-sm font-medium text-gray-700">Dirección de envío</label>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <input
+                      type="text"
+                      value={shippingAddress.zipCode}
+                      onChange={(e) => setShippingAddress((prev) => ({ ...prev, zipCode: e.target.value }))}
+                      placeholder="Código postal"
+                      className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                    />
+                    {shippingAddressZipLookup.loading && (
+                      <p className="mt-1 text-xs text-gray-500">Buscando colonias…</p>
+                    )}
+                  </div>
+                  {shippingAddressZipLookup.result?.colonias && shippingAddressZipLookup.result.colonias.length > 0 ? (
+                    <select
+                      value={shippingAddress.neighborhood}
+                      onChange={(e) => setShippingAddress((prev) => ({ ...prev, neighborhood: e.target.value }))}
+                      className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                    >
+                      <option value="">Selecciona una colonia</option>
+                      {shippingAddressZipLookup.result.colonias.map((colonia) => (
+                        <option key={colonia} value={colonia}>{colonia}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={shippingAddress.neighborhood}
+                      onChange={(e) => setShippingAddress((prev) => ({ ...prev, neighborhood: e.target.value }))}
+                      placeholder="Colonia"
+                      className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                    />
+                  )}
+                  <input
+                    type="text"
+                    value={shippingAddress.city}
+                    onChange={(e) => setShippingAddress((prev) => ({ ...prev, city: e.target.value }))}
+                    placeholder="Ciudad"
+                    className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                  <input
+                    type="text"
+                    value={shippingAddress.state}
+                    onChange={(e) => setShippingAddress((prev) => ({ ...prev, state: e.target.value }))}
+                    placeholder="Estado"
+                    className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                  <input
+                    type="text"
+                    value={shippingAddress.recipientName}
+                    onChange={(e) => setShippingAddress((prev) => ({ ...prev, recipientName: e.target.value }))}
+                    placeholder="Nombre de quien recibe"
+                    className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                  <input
+                    type="text"
+                    value={shippingAddress.phone}
+                    onChange={(e) => setShippingAddress((prev) => ({ ...prev, phone: e.target.value }))}
+                    placeholder="Teléfono de contacto"
+                    className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                  <input
+                    type="text"
+                    value={shippingAddress.street}
+                    onChange={(e) => setShippingAddress((prev) => ({ ...prev, street: e.target.value }))}
+                    placeholder="Calle"
+                    className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 md:col-span-2"
+                  />
+                  <input
+                    type="text"
+                    value={shippingAddress.exteriorNumber}
+                    onChange={(e) => setShippingAddress((prev) => ({ ...prev, exteriorNumber: e.target.value }))}
+                    placeholder="Número exterior"
+                    className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                  <input
+                    type="text"
+                    value={shippingAddress.interiorNumber}
+                    onChange={(e) => setShippingAddress((prev) => ({ ...prev, interiorNumber: e.target.value }))}
+                    placeholder="Número interior (opcional)"
+                    className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                  <textarea
+                    value={shippingAddress.references}
+                    onChange={(e) => setShippingAddress((prev) => ({ ...prev, references: e.target.value }))}
+                    placeholder="Referencias adicionales (opcional), ej. portón negro"
+                    className="px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 md:col-span-2 resize-none"
+                    rows={2}
+                  />
+                </div>
+                {shippingAddressError && (
+                  <p className="mt-3 text-xs text-red-600">{shippingAddressError}</p>
+                )}
+              </div>
+            )}
+
+            {shippingType === "DELIVERY" && !shippingAddressError && (
+              <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6">
+                <div className="flex items-center gap-2 mb-4">
+                  <Truck className="w-4 h-4 text-gray-500" />
+                  <label className="block text-sm font-medium text-gray-700">Cotización de envío (Envia.com)</label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 mb-4">
+                  {([
+                    ["weightKg", "Peso (kg)"],
+                    ["lengthCm", "Largo (cm)"],
+                    ["widthCm", "Ancho (cm)"],
+                    ["heightCm", "Alto (cm)"],
+                  ] as const).map(([field, label]) => (
+                    <label key={field} className="text-xs">
+                      <span className="mb-1 block font-medium text-gray-600">{label}</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={shippingDimensions[field]}
+                        onChange={(e) =>
+                          setShippingDimensions((prev) => ({ ...prev, [field]: e.target.value }))
+                        }
+                        className="w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleQuoteShipping()}
+                  disabled={!shippingDimensionsComplete || quotingShipping}
+                  className="inline-flex items-center gap-2 rounded-lg border border-blue-600 bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {quotingShipping ? <Loader2 className="h-4 w-4 animate-spin" /> : <Package className="h-4 w-4" />}
+                  Cotizar envío
+                </button>
+
+                {shippingQuoteError && (
+                  <p className="mt-3 text-xs text-red-600">{shippingQuoteError}</p>
+                )}
+
+                {shippingRates && shippingRates.length > 0 && (
+                  <div className="mt-4 space-y-2">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                      Opciones disponibles
+                    </p>
+                    {shippingRates.map((rate, index) => (
+                      <label
+                        key={`${rate.carrier}-${rate.service}-${index}`}
+                        className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg border p-3 text-sm transition ${
+                          selectedShippingRate === rate
+                            ? "border-blue-500 bg-blue-50"
+                            : "border-gray-200 hover:bg-gray-50"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2">
+                          <input
+                            type="radio"
+                            name="new-order-shipping-rate"
+                            checked={selectedShippingRate === rate}
+                            onChange={() => setSelectedShippingRate(rate)}
+                            className="mt-1 h-4 w-4"
+                          />
+                          <div>
+                            <p className="font-semibold text-gray-900">
+                              {rate.carrierDescription ?? rate.carrier.toUpperCase()} ·{" "}
+                              {rate.serviceDescription ?? rate.service}
+                            </p>
+                            <p className="text-xs text-gray-500">
+                              {rate.deliveryEstimate ?? "Tiempo estimado no disponible"}
+                              {rate.deliveryDate ? ` · llega ${rate.deliveryDate}` : ""}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="shrink-0 font-bold text-gray-900">
+                          ${rate.price.toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{" "}
+                          {rate.currency}
+                        </span>
+                      </label>
+                    ))}
+                    {selectedShippingRate && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedShippingRate(null)}
+                        className="text-xs font-semibold text-gray-500 underline"
+                      >
+                        Quitar selección
+                      </button>
+                    )}
+                    <p className="text-xs text-gray-500">
+                      Esta tarifa es solo un estimado de referencia. La guía real se cotiza y compra con las medidas finales cuando el pedido esté listo, desde Pedidos Activos.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Right Column - Summary & Actions */}
@@ -2636,7 +2994,7 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
                 </div>
               )}
 
-              {(!customer || items.length === 0 || dateTimeError || waitingForCurrentAutoPreview) && (
+              {(!customer || items.length === 0 || dateTimeError || shippingAddressError || waitingForCurrentAutoPreview) && (
                 <div className="mb-6 p-4 bg-yellow-50 border border-yellow-200 rounded-lg">
                   <div className="flex items-start gap-3">
                     <Shield className="w-5 h-5 text-yellow-600 mt-0.5" />
@@ -2646,6 +3004,7 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
                         {!customer && <li>• Buscar un cliente válido</li>}
                         {items.length === 0 && <li>• Agregar al menos un producto</li>}
                         {dateTimeError && <li>• Corregir fecha/hora de entrega</li>}
+                        {shippingAddressError && <li>• Completar la dirección de envío ({shippingAddressError})</li>}
                         {waitingForCurrentAutoPreview && <li>• Esperar el cálculo de entrega para los datos actuales</li>}
                       </ul>
                     </div>
@@ -2655,11 +3014,11 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
 
               <button
                 onClick={saveOrder}
-                disabled={saving || waitingForCurrentAutoPreview || !customer || items.length === 0 || !!dateTimeError || !paymentsAreValid}
+                disabled={isSubmitDisabled}
                 className={`
                   w-full py-4 px-6 rounded-xl font-semibold text-lg transition-all duration-300
                   flex items-center justify-center gap-3
-                  ${saving || waitingForCurrentAutoPreview || !customer || items.length === 0 || dateTimeError
+                  ${isSubmitDisabled
                     ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
                     : 'bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white shadow-lg hover:shadow-xl transform hover:-translate-y-0.5'
                   }
@@ -2693,7 +3052,10 @@ function updateItem(idx: number, patch: Partial<OrderItem>) {
                   <span className="text-gray-500">Pago:</span>
                   <span className="font-medium text-gray-900">
                     {payments
-                      .map((p) => `${p.method === "CASH" ? "Efectivo" : p.method === "TRANSFER" ? "Transferencia" : "Tarjeta"} $${p.amount.toFixed(2)}`)
+                      .map((p) => {
+                        const label = p.method === "CASH" ? "Efectivo" : p.method === "TRANSFER" ? "Transferencia" : p.method === "CARD" ? "Tarjeta" : "Sin elegir";
+                        return `${label} $${p.amount.toFixed(2)}`;
+                      })
                       .join(" | ")}
                   </span>
                 </div>

@@ -1,6 +1,6 @@
 // src/auth/AuthContext.tsx
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { apiFetch } from "../api/http";
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, apiFetch } from "../api/http";
 import { clearToken, getToken, setToken } from "./storage";
 
 export type User = {
@@ -24,12 +24,18 @@ type AuthContextValue = {
   refreshMe: () => Promise<User | null>;
 };
 
+// Renovación deslizante del JWT (expira en 7d): mientras la sesión se use, el
+// token se re-emite y nunca caduca solo por el paso del tiempo.
+const TOKEN_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
+const TOKEN_REFRESH_MIN_GAP_MS = 5 * 60 * 1000;
+
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [token, setTokenState] = useState<string | null>(() => getToken());
   const [loading, setLoading] = useState(true);
+  const lastTokenRefreshAt = useRef(0);
 
   async function refreshMe(): Promise<User | null> {
     const t = getToken();
@@ -44,18 +50,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const data = await apiFetch<{ user: User }>("/me");
       setUser(data.user);
       return data.user;
-    } catch (e: any) {
+    } catch (e) {
       // SOLO cerrar sesión si el token es inválido
-      if (
-        e.message?.toLowerCase().includes("token") ||
-        e.message?.toLowerCase().includes("autoriz")
-      ) {
+      if (e instanceof ApiError && e.status === 401) {
         clearToken();
         setTokenState(null);
         setUser(null);
       }
 
       return null;
+    }
+  }
+
+  // Falla en silencio: si no se pudo renovar, se sigue con el token actual
+  // hasta que expire o hasta el siguiente intento exitoso.
+  async function refreshToken() {
+    if (!getToken()) return;
+    if (Date.now() - lastTokenRefreshAt.current < TOKEN_REFRESH_MIN_GAP_MS) return;
+    lastTokenRefreshAt.current = Date.now();
+
+    try {
+      const data = await apiFetch<{ token: string }>("/auth/refresh", { method: "POST" });
+      setToken(data.token);
+      setTokenState(data.token);
+    } catch {
+      // Ignorado a propósito.
     }
   }
 
@@ -96,6 +115,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+
+    void refreshToken();
+    const intervalId = window.setInterval(() => void refreshToken(), TOKEN_REFRESH_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void refreshToken();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+    // Solo depende de si hay sesión, no de cada cambio del objeto user.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
 
   const value = useMemo<AuthContextValue>(
     () => ({ user, loading, token, login, logout, refreshMe }),

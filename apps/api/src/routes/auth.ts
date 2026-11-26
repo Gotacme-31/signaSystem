@@ -7,6 +7,34 @@ import { auth, AuthedRequest } from "../middlewares/auth";
 
 const router = Router();
 
+type SessionTokenUser = {
+  id: number;
+  username: string;
+  email: string | null;
+  name: string;
+  role: string;
+  branchId: number | null;
+  branchAccesses: { branchId: number }[];
+};
+
+// Mismo payload para /login y /refresh: así un token renovado es
+// indistinguible de uno recién emitido por login.
+function signSessionToken(user: SessionTokenUser, secret: string) {
+  return jwt.sign(
+    {
+      userId: user.id,
+      username: user.username,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      branchId: user.branchId ?? null,
+      accessibleBranchIds: user.branchAccesses.map((access) => access.branchId),
+    },
+    secret,
+    { expiresIn: "7d" }
+  );
+}
+
 router.post("/login", async (req, res) => {
   try {
     // 👈 CAMBIADO: ahora espera 'username' en lugar de 'email'
@@ -64,19 +92,7 @@ router.post("/login", async (req, res) => {
     }
 
     // Crear token con userId (no id)
-    const token = jwt.sign(
-      {
-        userId: user.id,
-        username: user.username,
-        email: user.email,
-        name: user.name,
-        role: user.role,
-        branchId: user.branchId ?? null,
-        accessibleBranchIds: user.branchAccesses.map((access) => access.branchId),
-      },
-      secret,
-      { expiresIn: "7d" }
-    );
+    const token = signSessionToken(user, secret);
 
     res.json({
       token,
@@ -97,6 +113,46 @@ router.post("/login", async (req, res) => {
       message: "Error interno del servidor",
       error: process.env.NODE_ENV === 'development' ? error.message : undefined
     });
+  }
+});
+
+// Renueva el token de una sesión activa (el frontend lo llama periódicamente)
+// para que la sesión solo expire tras 7 días SIN uso, no 7 días desde el login.
+router.post("/refresh", auth, async (req: AuthedRequest, res) => {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.auth!.userId },
+      select: {
+        id: true,
+        username: true,
+        email: true,
+        name: true,
+        role: true,
+        branchId: true,
+        isActive: true,
+        branch: { select: { isActive: true } },
+        branchAccesses: { select: { branchId: true } },
+      },
+    });
+
+    if (!user || !user.isActive) {
+      return res.status(401).json({ message: "Usuario inactivo" });
+    }
+
+    if (user.branchId && (!user.branch || !user.branch.isActive)) {
+      return res.status(403).json({ message: "Sucursal asignada no está activa" });
+    }
+
+    const secret = process.env.JWT_SECRET;
+    if (!secret) {
+      console.error("JWT_SECRET no configurado");
+      return res.status(500).json({ message: "Error de configuración del servidor" });
+    }
+
+    res.json({ token: signSessionToken(user, secret) });
+  } catch (error) {
+    console.error("Error en refresh:", error);
+    res.status(500).json({ message: "Error interno del servidor" });
   }
 });
 

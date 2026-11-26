@@ -3,7 +3,7 @@ import { getToken } from "../auth/storage";
 const API_BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:3001").replace(/\/$/, "");
 
 export type OrderFileStatus = "ACTIVE" | "PENDING_DELETE" | "DELETED" | "DELETE_FAILED";
-export type OrderFileType = "ORIGINAL" | "PREPARED" | "OTHER";
+export type OrderFileType = "ORIGINAL" | "PREPARED" | "OTHER" | "SHIPPING_LABEL";
 
 export type OrderFileMetadata = {
   id: number;

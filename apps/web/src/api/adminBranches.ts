@@ -63,6 +63,24 @@ export type DeactivateUserResponse = {
   branchWithoutOperationalUsers: boolean;
 };
 
+export type BranchShippingOriginData = {
+  contactName: string;
+  phone: string;
+  street: string;
+  exteriorNumber: string;
+  interiorNumber?: string | null;
+  neighborhood: string;
+  city: string;
+  state: string;
+  zipCode: string;
+};
+
+export type BranchShippingOrigin = BranchShippingOriginData & {
+  id: number;
+  branchId: number;
+  country?: string;
+};
+
 // API Functions (sin cambios, solo los tipos)
 export async function adminGetBranches(signal?: AbortSignal): Promise<Branch[]> {
   return apiFetch("/admin/branches", { signal });
@@ -120,5 +138,21 @@ export async function adminChangeUserPassword(userId: number, newPassword: strin
   return apiFetch(`/admin/users/${userId}/change-password`, {
     method: "POST",
     body: JSON.stringify({ newPassword }),
+  });
+}
+
+export async function adminGetBranchShippingOrigin(
+  branchId: number
+): Promise<{ shippingOrigin: BranchShippingOrigin | null }> {
+  return apiFetch(`/admin/branches/${branchId}/shipping-origin`);
+}
+
+export async function adminUpsertBranchShippingOrigin(
+  branchId: number,
+  data: BranchShippingOriginData
+): Promise<{ shippingOrigin: BranchShippingOrigin }> {
+  return apiFetch(`/admin/branches/${branchId}/shipping-origin`, {
+    method: "PUT",
+    body: JSON.stringify(data),
   });
 }

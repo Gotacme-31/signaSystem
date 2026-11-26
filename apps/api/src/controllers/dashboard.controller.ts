@@ -31,7 +31,10 @@ type DashboardPaymentLoader = (orderIds: number[]) => Promise<DashboardPaymentRo
 export async function buildPaymentMethodsFromOrderRevenue(
   orderIds: readonly number[],
   orderRevenueById: Map<number, number>,
-  orderTotalById: Map<number, number>,
+  // Total de PRODUCTO (subtotal + IVA) por pedido, SIN shippingCost. Usar
+  // order.total aquí subreportaría ingreso en pedidos con guía comprada,
+  // porque los pagos del cliente sólo cubren producto.
+  orderProductTotalById: Map<number, number>,
   loadPayments: DashboardPaymentLoader = (ids) => prisma.orderPayment.findMany({
     where: { orderId: { in: ids } },
     select: { orderId: true, method: true, amount: true },
@@ -50,8 +53,8 @@ export async function buildPaymentMethodsFromOrderRevenue(
     const payments = await loadPayments(chunk);
     for (const payment of payments) {
       const orderRevenue = orderRevenueById.get(payment.orderId) ?? 0;
-      const orderTotal = orderTotalById.get(payment.orderId) ?? 0;
-      if (orderRevenue <= 0 || orderTotal <= 0) continue;
+      const orderProductTotal = orderProductTotalById.get(payment.orderId) ?? 0;
+      if (orderRevenue <= 0 || orderProductTotal <= 0) continue;
 
       const current = byMethod.get(payment.method) ?? {
         method: payment.method,
@@ -59,7 +62,7 @@ export async function buildPaymentMethodsFromOrderRevenue(
         revenue: 0,
       };
       current.orderIds.add(payment.orderId);
-      current.revenue += orderRevenue * (payment.amount.toNumber() / orderTotal);
+      current.revenue += orderRevenue * (payment.amount.toNumber() / orderProductTotal);
       byMethod.set(payment.method, current);
     }
   }
@@ -147,7 +150,7 @@ export async function getDashboardStats(req: Request, res: Response) {
     ]);
 
     const [paymentMethods, branchRows, recentOrders, customers] = await Promise.all([
-      buildPaymentMethodsFromOrderRevenue(sales.orderIds, sales.orderRevenueById, sales.orderTotalById),
+      buildPaymentMethodsFromOrderRevenue(sales.orderIds, sales.orderRevenueById, sales.orderProductTotalById),
       sales.ordersByBranch.length > 0
         ? prisma.branch.findMany({
             where: { id: { in: sales.ordersByBranch.map((entry) => entry.branchId) } },

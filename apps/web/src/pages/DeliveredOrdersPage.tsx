@@ -117,8 +117,14 @@ export default function DeliveredOrdersPage() {
     setError(null);
 
     try {
-      await deleteDeliveredOrderPermanent(id);
+      const result = await deleteDeliveredOrderPermanent(id);
       setOrders((prev) => prev.filter((o) => o.id !== id));
+      // El pedido ya se eliminó de todas formas: esto solo informa, nunca bloquea ni revierte el borrado.
+      if (result.shipmentCancellationWarning) {
+        setError(
+          `El pedido se eliminó, pero no se pudo cancelar la guía en Envia: ${result.shipmentCancellationWarning}`
+        );
+      }
     } catch (e: any) {
       setError(e?.message ?? "Error eliminando pedido");
     } finally {

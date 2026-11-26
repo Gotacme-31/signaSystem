@@ -6,7 +6,8 @@
   "description": "",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "seed": "tsx prisma/seed.ts"
+    "seed": "tsx prisma/seed.ts",
+    "seed:postal-codes": "tsx prisma/seed-postal-codes.ts"
   },
   "keywords": [],
   "author": "",

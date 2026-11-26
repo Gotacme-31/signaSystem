@@ -94,6 +94,12 @@ enum OrderFileType {
   ORIGINAL
   PREPARED
   OTHER
+  SHIPPING_LABEL
+}
+
+enum ShipmentStatus {
+  PURCHASED
+  CANCELLED
 }
 
 enum ProductionBatchStatus {
@@ -156,6 +162,27 @@ model Branch {
   productionBatches       ProductionBatch[]
   productionBlackoutDates ProductionBlackoutDate[]
   supplyItems             SupplyItem[]
+  shippingOrigin          BranchShippingOrigin?
+  pickupRequests          PickupRequest[]
+}
+
+model BranchShippingOrigin {
+  id              Int      @id @default(autoincrement())
+  branchId        Int      @unique
+  contactName     String
+  phone           String
+  street          String
+  exteriorNumber  String
+  interiorNumber  String?
+  neighborhood    String
+  city            String
+  state           String
+  zipCode         String
+  country         String   @default("MX")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
 }
 
 model User {
@@ -181,6 +208,8 @@ model User {
   deactivatedInventoryConfigs BranchInventoryConfig[] @relation("InventoryDeactivatedBy")
   inventoryMovements          InventoryMovement[]      @relation("InventoryMovementCreatedBy")
   supplyMovements             SupplyMovement[]          @relation("SupplyMovementCreatedBy")
+  purchasedShipments          Shipment[]
+  requestedPickups            PickupRequest[]
 }
 
 model UserBranchAccess {
@@ -430,6 +459,9 @@ model Order {
   // IVA calculado
   ivaAmount Decimal @default(0) @db.Decimal(12, 2)
 
+  // Costo de envío nacional vía Envia.com, SIN IVA, ya incluido en total
+  shippingCost Decimal @default(0) @db.Decimal(12, 2)
+
   // Total FINAL, con o sin IVA
   total Decimal @default(0) @db.Decimal(12, 2)
 
@@ -454,6 +486,8 @@ model Order {
   files                OrderFile[]
   productionBatchItems ProductionBatchItem[]
   inventoryMovements   InventoryMovement[]
+  shippingAddress      OrderShippingAddress?
+  shipments            Shipment[]
 
   @@index([branchId, stage, deliveryDate])
   @@index([pickupBranchId, stage, deliveryDate])
@@ -462,6 +496,26 @@ model Order {
   @@index([productionScheduleSource])
   @@index([customerId])
   @@index([createdBy])
+}
+
+model OrderShippingAddress {
+  id              Int      @id @default(autoincrement())
+  orderId         Int      @unique
+  recipientName   String
+  phone           String
+  street          String
+  exteriorNumber  String
+  interiorNumber  String?
+  neighborhood    String
+  city            String
+  state           String
+  zipCode         String
+  country         String   @default("MX")
+  references      String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
 }
 
 model OrderPayment {
@@ -866,12 +920,102 @@ model OrderFile {
   uploadedBy   User? @relation("OrderFileUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
   downloadedBy User? @relation("OrderFileDownloadedBy", fields: [downloadedById], references: [id], onDelete: SetNull)
 
+  shipment Shipment?
+
   @@index([orderId])
   @@index([orderId, status])
   @@index([orderItemId])
   @@index([status, deleteAfter])
   @@index([uploadedById])
   @@index([downloadedById])
+}
+
+model Shipment {
+  id              Int            @id @default(autoincrement())
+  orderId         Int
+  carrier         String
+  service         String
+  envioShipmentId String
+  trackingNumber  String?
+  trackingUrl     String?
+  cost            Decimal        @db.Decimal(12, 2)
+  status          ShipmentStatus @default(PURCHASED)
+  orderFileId     Int?           @unique
+  // Cajas que ampara esta guía. Envia regresa UNA guía (un trackingNumber,
+  // un PDF con una página por caja, un totalPrice) aunque se manden varios
+  // paquetes — confirmado contra el sandbox con DHL, Paquetexpress y UPS.
+  packageCount    Int            @default(1)
+  // Lo llena el chequeo diario de recolección (envia-pickup-check) cuando
+  // Envia confirma que la paquetería ya recogió la guía y el pedido se marcó
+  // como entregado automáticamente. Null = no hubo confirmación automática
+  // (por ejemplo, el staff lo marcó entregado a mano).
+  pickupConfirmedAt DateTime?
+  // Recolección de la paquetería que ya se solicitó para esta guía (pantalla
+  // Recolecciones). Null = todavía no se ha solicitado.
+  pickupRequestId Int?
+  purchasedById   Int?
+  purchasedAt     DateTime       @default(now())
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  order       Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderFile   OrderFile?        @relation(fields: [orderFileId], references: [id], onDelete: SetNull)
+  purchasedBy User?             @relation(fields: [purchasedById], references: [id], onDelete: SetNull)
+  packages    ShipmentPackage[]
+  pickupRequest PickupRequest? @relation(fields: [pickupRequestId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([status])
+  @@index([pickupRequestId])
+}
+
+// Una solicitud de recolección a Envia: siempre UNA sucursal (un origen) y
+// UNA paquetería. Guarda exactamente lo que se mandó a /ship/pickup/ y lo que
+// Envia confirmó, para auditoría.
+model PickupRequest {
+  id             Int      @id @default(autoincrement())
+  branchId       Int
+  carrier        String
+  // Fecha de negocio (America/Mexico_City) calculada por el servidor.
+  pickupDate     DateTime @db.Date
+  // Horas enteras tal como las exige Envia (timeFrom/timeTo son números).
+  pickupTimeFrom Int
+  pickupTimeTo   Int
+  totalPackages  Int
+  totalWeightKg  Decimal  @db.Decimal(10, 2)
+  // data[0].id de la respuesta de Envia (id interno de Envia).
+  envioPickupId  String?
+  // data[0].pickupNumber: número de confirmación de la paquetería.
+  pickupNumber   String?
+  // data[0].pickupFee, si Envia lo reporta.
+  cost           Decimal? @db.Decimal(12, 2)
+  requestedById  Int
+  requestedAt    DateTime @default(now())
+
+  branch      Branch     @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  requestedBy User       @relation(fields: [requestedById], references: [id], onDelete: Restrict)
+  shipments   Shipment[]
+
+  @@index([branchId, carrier])
+}
+
+// Medidas reales de cada caja usadas al comprar la guía (para la recolección:
+// peso total sin volver a preguntarle al staff).
+model ShipmentPackage {
+  id             Int      @id @default(autoincrement())
+  shipmentId     Int
+  packageIndex   Int
+  weightKg       Decimal  @db.Decimal(10, 2)
+  lengthCm       Decimal  @db.Decimal(10, 2)
+  widthCm        Decimal  @db.Decimal(10, 2)
+  heightCm       Decimal  @db.Decimal(10, 2)
+  // Lo que Envia reporte para esta caja; hoy es el mismo de la guía.
+  trackingNumber String?
+  createdAt      DateTime @default(now())
+
+  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@unique([shipmentId, packageIndex])
 }
 
 model ProductProcessStep {
@@ -947,4 +1091,20 @@ model OrderItemOption {
 
   @@index([orderItemId])
   @@index([optionId])
+}
+
+// Catálogo nacional de códigos postales (SEPOMEX / Correos de México), para
+// autocompletar colonia/municipio/ciudad al escribir un CP. Es un catálogo de
+// solo lectura importado una vez vía seed; el estado "oficial" que usa Envia
+// (ej. "NL") NO vive aquí, se resuelve en vivo contra geocodes.envia.com.
+model PostalCodeEntry {
+  id               Int    @id @default(autoincrement())
+  zipCode          String
+  colonia          String
+  tipoAsentamiento String
+  municipio        String
+  estadoNombre     String
+  ciudad           String
+
+  @@index([zipCode])
 }

@@ -378,3 +378,39 @@ test("payment chunks are bounded at 5000 for histories beyond the bind limit", (
   assert.ok(chunks.every((chunk) => chunk.length <= 5_000));
   assert.deepEqual(chunks.flat(), Array.from({ length: 32_768 }, (_, index) => index + 1));
 });
+
+test("CORRECCIÓN 2: orderProductTotalById usa subtotal + IVA del pedido, nunca order.total (que puede incluir shippingCost)", () => {
+  // order.total ya incluye una guía de envío comprada de 150 (1000 + 160 +
+  // 150 = 1310), pero el cliente sólo pagó por producto: 1000 + 160 = 1160.
+  const item = salesItem({
+    id: 1,
+    hasIva: true,
+    subtotal: "1000",
+    orderSubtotal: "1000",
+    orderIva: "160",
+    orderTotal: "1310",
+  });
+
+  const result = aggregateDashboardSales([item], true);
+
+  assert.equal(
+    result.orderProductTotalById.get(1),
+    1160,
+    "debe ser subtotal + IVA (1160), no order.total con envío (1310)"
+  );
+});
+
+test("CORRECCIÓN 2: sin envío comprado, orderProductTotalById coincide con order.total (comportamiento previo intacto)", () => {
+  const item = salesItem({
+    id: 2,
+    hasIva: true,
+    subtotal: "1000",
+    orderSubtotal: "1000",
+    orderIva: "160",
+    orderTotal: "1160",
+  });
+
+  const result = aggregateDashboardSales([item], true);
+
+  assert.equal(result.orderProductTotalById.get(2), 1160);
+});

@@ -342,7 +342,12 @@ export function aggregateDashboardSales(
   const ordersWithIva = new Set<number>();
   const orderStages = new Map<number, string>();
   const orderRevenueById = new Map<number, Prisma.Decimal>();
-  const orderTotalById = new Map<number, Prisma.Decimal>();
+  // Lo que el cliente debe pagar por PRODUCTO (subtotal + IVA), sin envío.
+  // shippingCost no es parte de lo que el cliente ya pagó al momento del
+  // pedido (se compra la guía después), así que usarlo aquí para prorratear
+  // pagos contra order.total subreportaría ingreso en cualquier pedido con
+  // guía comprada.
+  const orderProductTotalById = new Map<number, Prisma.Decimal>();
   const products = new Map<number, {
     productId: number;
     product: string;
@@ -378,7 +383,7 @@ export function aggregateDashboardSales(
       item.orderId,
       (orderRevenueById.get(item.orderId) ?? new Prisma.Decimal(0)).add(revenue)
     );
-    orderTotalById.set(item.orderId, decimal(item.order.total));
+    orderProductTotalById.set(item.orderId, orderSubtotal.add(decimal(item.order.ivaAmount)));
 
     if (identity.unitType === UnitType.METER) meters = meters.add(quantity);
     else pieces = pieces.add(quantity);
@@ -422,8 +427,8 @@ export function aggregateDashboardSales(
     orderRevenueById: new Map(
       Array.from(orderRevenueById, ([orderId, revenue]) => [orderId, revenue.toNumber()])
     ),
-    orderTotalById: new Map(
-      Array.from(orderTotalById, ([orderId, total]) => [orderId, total.toNumber()])
+    orderProductTotalById: new Map(
+      Array.from(orderProductTotalById, ([orderId, total]) => [orderId, total.toNumber()])
     ),
     topProducts: Array.from(products.values()).map((product) => ({
       ...product,

@@ -20,6 +20,19 @@ export type ActiveOrder = {
     branch: { id: number; name: string };
     pickupBranch?: { id: number; name: string } | null;
 
+    shippingCost?: number | string | null;
+    shipments?: Array<{
+        id: number;
+        carrier: string;
+        service: string;
+        trackingNumber: string | null;
+        trackingUrl: string | null;
+        cost: number | string;
+        status: "PURCHASED" | "CANCELLED";
+        orderFileId: number | null;
+        purchasedAt: string;
+    }>;
+
     files?: Array<{
         id: number;
         orderItemId?: number | null;

@@ -24,6 +24,7 @@ import AdminLayout from "./layouts/AdminLayout";
 import AdminInventory from "./pages/AdminInventory";
 import AdminSuppliesInventory from "./pages/AdminSuppliesInventory";
 import TrackOrderPage from "./pages/TrackOrderPage";
+import PickupRequests from "./pages/PickupRequests";
 
 function HomeRedirect() {
   const { user, loading } = useAuth();
@@ -43,6 +44,7 @@ function InternalAppRoutes() {
           <Route path="/orders/new" element={<NewOrder />} />
           <Route path="/orders" element={<ActiveOrders />} />
           <Route path="/products" element={<Products />} />
+          <Route path="/recolecciones" element={<PickupRequests />} />
         </Route>
 
         <Route element={<ProtectedAdminRoute />}>

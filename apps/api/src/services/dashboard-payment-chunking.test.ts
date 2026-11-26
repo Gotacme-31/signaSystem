@@ -67,3 +67,25 @@ test("chunked payments preserve split, partial, repeated-method and overpayment 
     { method: "TRANSFER", count: 1, revenue: 29 },
   ]);
 });
+
+test("CORRECCIÓN 2: un pedido con guía comprada reporta el 100% del ingreso de producto, no prorrateado contra order.total con envío", async () => {
+  // Pedido: subtotal 1000 + IVA 160 = 1160 de producto, pagado completo con
+  // 1160 en efectivo. Después se compra una guía de 150 (sin IVA), así que
+  // order.total queda en 1310 — pero eso NUNCA debe entrar en este prorrateo.
+  const orderRevenueById = new Map([[31275, 1160]]);
+  const orderProductTotalById = new Map([[31275, 1160]]); // subtotal + IVA, SIN los 150 de envío
+
+  const payments = [{ orderId: 31275, method: "CASH", amount: new Prisma.Decimal(1160) }];
+
+  const result = await buildPaymentMethodsFromOrderRevenue(
+    [31275],
+    orderRevenueById,
+    orderProductTotalById,
+    async (chunk) => payments.filter((payment) => chunk.includes(payment.orderId))
+  );
+
+  // 1160 * (1160 / 1160) = 1160 exacto. Si se usara order.total (1310) como
+  // denominador, el resultado incorrecto sería 1160 * (1160/1310) ≈ 1026.72,
+  // es decir ~11.5% del ingreso de ese pedido desaparecería del gráfico.
+  assert.deepEqual(result, [{ method: "CASH", count: 1, revenue: 1160 }]);
+});
