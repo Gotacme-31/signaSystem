@@ -21,6 +21,7 @@ import http from "http";
 import { startOrderFileCleanupJob } from "./jobs/order-file-cleanup.job";
 import { startProductionBatchCleanupJob } from "./jobs/production-batch-cleanup.job";
 import { startEnviaPickupCheckJob } from "./jobs/envia-pickup-check.job";
+import { startOrderExpirationJob } from "./jobs/order-expiration.job";
 import { errorHandler } from "./middlewares/error-handler";
 
 const app = express();
@@ -109,6 +110,7 @@ async function startServer() {
     startOrderFileCleanupJob();
     startProductionBatchCleanupJob();
     startEnviaPickupCheckJob(io);
+    startOrderExpirationJob(io);
   } catch (err) {
     console.error("❌ Error conectando Prisma:", err);
     process.exit(1);

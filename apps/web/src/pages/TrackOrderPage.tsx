@@ -17,6 +17,7 @@ function isNotFound(error: unknown) {
 }
 
 function mainStatusLabel(order: PublicTrackingOrder) {
+  if (order.publicStatus === "EXPIRED") return "Pedido expirado";
   if (order.publicStatus === "DELIVERED") return "Pedido entregado";
   if (order.publicStatus === "SHIPPED") return "Pedido enviado";
   if (order.publicStatus === "READY_FOR_PICKUP") return "Listo para entrega";
@@ -26,6 +27,9 @@ function mainStatusLabel(order: PublicTrackingOrder) {
 }
 
 function mainStatusDescription(order: PublicTrackingOrder) {
+  if (order.publicStatus === "EXPIRED") {
+    return "Tu pedido superó el tiempo máximo de resguardo en sucursal. Contáctanos para ver qué opciones hay.";
+  }
   if (order.publicStatus === "DELIVERED") return "Tu pedido ha sido entregado.";
   if (order.publicStatus === "SHIPPED") return "Tu pedido ha sido enviado.";
   if (order.publicStatus === "READY_FOR_PICKUP") return "Tu pedido está listo para entrega.";
@@ -135,7 +139,9 @@ export default function TrackOrderPage() {
   const timeline = getTrackingTimeline(order.shippingType);
   const currentIndex = timeline.findIndex((step) => step.status === order.publicStatus);
   const estimatedReadyAt = formatTrackingDate(order.estimatedReadyAt);
-  const isFinal = order.publicStatus === "DELIVERED" || order.publicStatus === "SHIPPED";
+  const isExpired = order.publicStatus === "EXPIRED";
+  const isFinal =
+    order.publicStatus === "DELIVERED" || order.publicStatus === "SHIPPED" || order.publicStatus === "EXPIRED";
 
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-8 text-slate-900 sm:py-12">
@@ -162,6 +168,8 @@ export default function TrackOrderPage() {
           </div>
 
           <div className="p-5 sm:p-7">
+            {!isExpired && (
+            <>
             <h3 className="text-base font-bold text-slate-950">Progreso del pedido</h3>
             <ol className="mt-6" aria-label="Progreso del pedido">
               {timeline.map((step, index) => {
@@ -196,6 +204,8 @@ export default function TrackOrderPage() {
                 );
               })}
             </ol>
+            </>
+            )}
 
             {!isFinal && (
               <>
@@ -214,10 +224,17 @@ export default function TrackOrderPage() {
               </>
             )}
 
-            {isFinal && (
+            {isFinal && !isExpired && (
               <div className="mt-7 rounded-xl border border-emerald-200 bg-emerald-50 p-4" role="status">
                 <p className="font-bold text-emerald-900">✓ {mainStatusLabel(order)}</p>
                 <p className="mt-1 text-sm text-emerald-800">{mainStatusDescription(order)}</p>
+              </div>
+            )}
+
+            {isExpired && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4" role="status">
+                <p className="font-bold text-amber-900">{mainStatusLabel(order)}</p>
+                <p className="mt-1 text-sm text-amber-800">{mainStatusDescription(order)}</p>
               </div>
             )}
 

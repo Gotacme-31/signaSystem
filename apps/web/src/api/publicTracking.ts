@@ -6,7 +6,8 @@ export type PublicTrackingStatus =
   | "READY_FOR_PICKUP"
   | "READY_FOR_SHIPPING"
   | "SHIPPED"
-  | "DELIVERED";
+  | "DELIVERED"
+  | "EXPIRED";
 
 export type PublicTrackingOrder = {
   orderNumber: number;

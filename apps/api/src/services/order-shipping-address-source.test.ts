@@ -80,8 +80,8 @@ test("order detail responses include a full shippingAddress select alongside pic
   const fullShippingAddressSelectOccurrences = (
     controller.match(/shippingAddress: \{\s*select: \{\s*id: true,\s*recipientName: true,/g) ?? []
   ).length;
-  assert.equal(pickupBranchOccurrences, 6);
-  assert.equal(fullShippingAddressSelectOccurrences, 6);
+  assert.equal(pickupBranchOccurrences, 7);
+  assert.equal(fullShippingAddressSelectOccurrences, 7);
   assert.match(controller, /pickupBranch: true,\s*\n\s*shippingAddress: true,/);
 
   // El select liviano usado sólo para detectar si ya existe dirección.

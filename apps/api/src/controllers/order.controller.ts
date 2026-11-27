@@ -521,7 +521,13 @@ export async function nextStep(req: AuthedRequest, res: Response) {
 
       await tx.order.update({
         where: { id: item.order.id },
-        data: { stage: newStage, version: { increment: 1 } },
+        data: {
+          stage: newStage,
+          ...(newStage === OrderStage.READY && item.order.stage !== OrderStage.READY
+            ? { readyAt: new Date() }
+            : {}),
+          version: { increment: 1 },
+        },
       });
 
       return {
@@ -587,7 +593,7 @@ export async function listActiveOrders(req: AuthedRequest, res: Response) {
     }
 
     const where: any = {
-      stage: { not: OrderStage.DELIVERED },
+      stage: { notIn: [OrderStage.DELIVERED, OrderStage.EXPIRED] },
       AND: [
         {
           OR: [
@@ -1131,6 +1137,9 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
     if (existingOrder.stage === OrderStage.DELIVERED) {
       return res.status(400).json({ error: "No se puede actualizar un pedido entregado" });
     }
+    if (existingOrder.stage === OrderStage.EXPIRED) {
+      return res.status(400).json({ error: "No se puede actualizar un pedido expirado" });
+    }
     assertOrderInventoryNotReturned(existingOrder.inventoryReturnedAt);
     if (Array.isArray(updates.items)) {
       const existingItemsById = new Map(existingOrder.items.map((item) => [item.id, item]));
@@ -1281,6 +1290,12 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
 
     const requestedPaymentMethod = updates.paymentMethod as PaymentMethod | undefined;
 
+    if (updates.stage === OrderStage.EXPIRED) {
+      return res
+        .status(400)
+        .json({ error: "El estado Expirado lo asigna el sistema automáticamente" });
+    }
+
     const nextStage: OrderStage = updates.stage ?? existingOrder.stage;
 
     const nextShippingType: ShippingType =
@@ -1328,6 +1343,11 @@ export async function updateOrder(req: AuthedRequest, res: Response) {
     }
 
     orderUpdateData.stage = nextStage;
+    if (existingOrder.stage !== OrderStage.READY && nextStage === OrderStage.READY) {
+      orderUpdateData.readyAt = new Date();
+    } else if (existingOrder.stage === OrderStage.READY && nextStage !== OrderStage.READY) {
+      orderUpdateData.readyAt = null;
+    }
 
     if (nextStage === OrderStage.DELIVERED) {
       orderUpdateData.deliveredAt = existingOrder.deliveredAt ?? new Date();
@@ -2235,6 +2255,7 @@ export async function cancelOrder(req: AuthedRequest, res: Response) {
           where: { id: orderId },
           data: {
             stage: OrderStage.REGISTERED,
+            readyAt: null,
             notes: lockedOrder.notes
               ? `${lockedOrder.notes}\n[Cancelado el ${cancellationDate}]`
               : `[Cancelado el ${cancellationDate}]`,
@@ -2896,6 +2917,7 @@ export async function createOrder(req: AuthedRequest, res: Response) {
           ivaAmount,
           total: finalTotal,
           stage: allItemsReady ? OrderStage.READY : OrderStage.REGISTERED,
+          readyAt: allItemsReady ? new Date() : null,
         },
       });
 
@@ -3161,6 +3183,153 @@ export async function listDeliveredOrders(req: AuthedRequest, res: Response) {
   } catch (error: any) {
     logUnexpectedError("Error listando pedidos entregados:", error);
     const { status, body } = safeErrorResponse(error, "Error listando pedidos entregados");
+    res.status(status).json(body);
+  }
+}
+
+const EXPIRED_ORDERS_ROLES = new Set(["ADMIN", "STAFF", "COUNTER", "MULTI_COUNTER"]);
+
+// GET /orders/expired — pedidos PICKUP que el job de expiración pasó a EXPIRED.
+export async function listExpiredOrders(req: AuthedRequest, res: Response) {
+  const authUser = req.auth;
+  if (!authUser) return res.status(401).json({ error: "No autorizado" });
+
+  if (!EXPIRED_ORDERS_ROLES.has(authUser.role)) {
+    return res.status(403).json({ error: "No autorizado para ver pedidos expirados" });
+  }
+
+  try {
+    const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    const branchId =
+      typeof req.query.branchId === "string" ? parseInt(req.query.branchId, 10) : undefined;
+    const dateFrom = typeof req.query.dateFrom === "string" ? req.query.dateFrom : undefined;
+    const dateTo = typeof req.query.dateTo === "string" ? req.query.dateTo : undefined;
+
+    const where: any = { stage: OrderStage.EXPIRED };
+    // Los filtros de sucursal usan OR (branchId/pickupBranchId), igual que el
+    // filtro `q`, así que se combinan con AND para no pisarse entre sí.
+    const and: any[] = [];
+
+    // Pedidos PICKUP: importa tanto la sucursal de producción como la de
+    // recolección. Para no-ADMIN se limita a sus sucursales accesibles.
+    if (authUser.role !== "ADMIN") {
+      const accessibleBranchIds = await getAccessibleBranchIdsForUser(authUser);
+      and.push(branchScopeWhere(accessibleBranchIds, "any"));
+    }
+
+    if (!Number.isNaN(branchId as number) && branchId) {
+      and.push(branchScopeWhere([branchId], "any"));
+    }
+
+    if (and.length) where.AND = and;
+
+    if (dateFrom || dateTo) {
+      where.deliveryDate = {};
+      if (dateFrom) {
+        if (!isValidDateKey(dateFrom)) throw new Error("dateFrom inválido");
+        where.deliveryDate.gte = startOfBusinessDayUtc(dateFrom);
+      }
+      if (dateTo) {
+        if (!isValidDateKey(dateTo)) throw new Error("dateTo inválido");
+        where.deliveryDate.lt = nextBusinessDayStartUtc(dateTo);
+      }
+    }
+
+    if (q) {
+      where.OR = [
+        { id: Number.isFinite(Number(q)) ? Number(q) : undefined },
+        { customer: { name: { contains: q, mode: "insensitive" } } },
+        { customer: { phone: { contains: q, mode: "insensitive" } } },
+        { branch: { name: { contains: q, mode: "insensitive" } } },
+        { pickupBranch: { name: { contains: q, mode: "insensitive" } } },
+        {
+          items: {
+            some: {
+              productNameSnapshot: { contains: q, mode: "insensitive" },
+            },
+          },
+        },
+      ].filter((x) => Object.values(x)[0] !== undefined);
+    }
+
+    const orders = await prisma.order.findMany({
+      where,
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: 500,
+      select: {
+        id: true,
+        stage: true,
+        shippingType: true,
+        paymentMethod: true,
+        payments: {
+          select: { id: true, method: true, amount: true, reference: true, createdAt: true },
+          orderBy: { id: "asc" },
+        },
+        deliveryDate: true,
+        deliveryTime: true,
+        autoEstimatedReadyAt: true,
+        manualReadyAt: true,
+        estimatedReadyAt: true,
+        productionScheduleStatus: true,
+        productionScheduleSource: true,
+        productionScheduleMessage: true,
+        readyAt: true,
+        deliveredAt: true,
+        createdAt: true,
+        total: true,
+        shippingCost: true,
+        notes: true,
+        customer: { select: { id: true, name: true, phone: true } },
+        branch: { select: { id: true, name: true } },
+        pickupBranch: { select: { id: true, name: true } },
+        shippingAddress: {
+          select: {
+            id: true,
+            recipientName: true,
+            phone: true,
+            street: true,
+            exteriorNumber: true,
+            interiorNumber: true,
+            neighborhood: true,
+            city: true,
+            state: true,
+            zipCode: true,
+            country: true,
+            references: true,
+          },
+        },
+        creator: { select: { id: true, name: true, username: true, role: true } },
+        items: {
+          select: {
+            id: true,
+            quantity: true,
+            unitPrice: true,
+            subtotal: true,
+            isCustomProduct: true,
+            customProductName: true,
+            customUnitType: true,
+            customUnitPrice: true,
+            product: { select: { id: true, name: true, unitType: true } },
+            variantRef: { select: { id: true, name: true } },
+            options: {
+              select: {
+                id: true,
+                name: true,
+                priceDelta: true,
+                quantity: true,
+                chargeType: true,
+                subtotal: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    res.json({ orders });
+  } catch (error: any) {
+    logUnexpectedError("Error listando pedidos expirados:", error);
+    const { status, body } = safeErrorResponse(error, "Error listando pedidos expirados");
     res.status(status).json(body);
   }
 }

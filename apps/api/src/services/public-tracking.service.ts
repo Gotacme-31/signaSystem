@@ -8,11 +8,12 @@ export type PublicTrackingStatus =
   | "READY_FOR_PICKUP"
   | "READY_FOR_SHIPPING"
   | "SHIPPED"
-  | "DELIVERED";
+  | "DELIVERED"
+  | "EXPIRED";
 
 export type PublicTrackingOrder = {
   shippingType: ShippingType | "PICKUP" | "DELIVERY";
-  stage: OrderStage | "REGISTERED" | "IN_PROGRESS" | "READY" | "DELIVERED";
+  stage: OrderStage | "REGISTERED" | "IN_PROGRESS" | "READY" | "DELIVERED" | "EXPIRED";
 };
 
 export const PUBLIC_TRACKING_TOKEN_MAX_ATTEMPTS = 5;
@@ -35,6 +36,7 @@ export function derivePublicTrackingStatus(order: PublicTrackingOrder): PublicTr
   if (stage === "IN_PROGRESS") return "IN_PRODUCTION";
   if (stage === "READY") return "READY_FOR_PICKUP";
   if (stage === "DELIVERED") return "DELIVERED";
+  if (stage === "EXPIRED") return "EXPIRED";
   return "REGISTERED";
 }
 

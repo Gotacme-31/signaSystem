@@ -21,6 +21,7 @@ enum OrderStage {
   IN_PROGRESS
   READY
   DELIVERED
+  EXPIRED
 }
 
 enum ShippingType {
@@ -465,6 +466,9 @@ model Order {
   // Total FINAL, con o sin IVA
   total Decimal @default(0) @db.Decimal(12, 2)
 
+  // Cuándo el pedido llegó a READY (se limpia si sale de READY). Lo usa el
+  // job de expiración de pedidos PICKUP no recogidos.
+  readyAt     DateTime?
   deliveredAt DateTime?
 
   publicTrackingToken          String?   @unique

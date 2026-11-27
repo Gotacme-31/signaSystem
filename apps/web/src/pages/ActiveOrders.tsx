@@ -970,8 +970,8 @@ export default function ActiveOrders() {
         orderId,
         apply: (order) => ({ ...order, stage }),
       });
-      if (stage === "DELIVERED") deletedOrderIdsRef.current.add(orderId);
-      setOrders(prev => stage === "DELIVERED"
+      if (stage === "DELIVERED" || stage === "EXPIRED") deletedOrderIdsRef.current.add(orderId);
+      setOrders(prev => stage === "DELIVERED" || stage === "EXPIRED"
         ? removeDeliveredOrder(prev, orderId)
         : prev.map(o => o.id === orderId ? { ...o, stage } : o)
       );
@@ -1086,6 +1086,14 @@ export default function ActiveOrders() {
                 >
                   <Truck className="w-5 h-5" />
                   Recolecciones
+                </button>
+
+                <button
+                  onClick={() => navigate("/expirados")}
+                  className="px-5 py-2.5 bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors flex items-center gap-2 shadow-sm"
+                >
+                  <Clock className="w-5 h-5" />
+                  Expirados
                 </button>
               </>
             )}

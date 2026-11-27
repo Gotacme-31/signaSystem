@@ -82,6 +82,7 @@ import {
 } from "../controllers/supply-inventory.controller";
 
 import { adminRunEnviaPickupCheck } from "../controllers/envia-pickup-check.controller";
+import { adminRunOrderExpiration } from "../controllers/order-expiration.controller";
 
 const adminRouter = Router();
 
@@ -184,5 +185,6 @@ adminRouter.post(
 
 // ========== JOBS ==========
 adminRouter.post("/jobs/check-envia-pickups/run", adminRunEnviaPickupCheck);
+adminRouter.post("/jobs/expire-stale-orders/run", adminRunOrderExpiration);
 
 export default adminRouter;

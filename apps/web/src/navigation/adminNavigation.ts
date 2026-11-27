@@ -2,6 +2,7 @@ import {
   BarChart3,
   Boxes,
   ClipboardList,
+  Clock,
   Layers,
   ListFilter,
   Package,
@@ -39,6 +40,12 @@ export const adminNavigation: AdminNavigationSection[] = [
         to: "/admin/pedidos-entregados",
         icon: PackageCheck,
         matches: (pathname) => pathname === "/admin/pedidos-entregados",
+      },
+      {
+        label: "Pedidos expirados",
+        to: "/expirados",
+        icon: Clock,
+        matches: (pathname) => pathname === "/expirados",
       },
       {
         label: "Recolecciones",

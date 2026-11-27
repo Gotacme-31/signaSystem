@@ -19,6 +19,7 @@ import { useAuth } from "./auth/useAuth";
 import { AuthProvider } from "./auth/AuthContext";
 import React from "react";
 import DeliveredOrdersPage from "./pages/DeliveredOrdersPage";
+import ExpiredOrdersPage from "./pages/ExpiredOrdersPage";
 import AdminPricingGroups from "./pages/AdminPricingGroups";
 import AdminLayout from "./layouts/AdminLayout";
 import AdminInventory from "./pages/AdminInventory";
@@ -45,6 +46,7 @@ function InternalAppRoutes() {
           <Route path="/orders" element={<ActiveOrders />} />
           <Route path="/products" element={<Products />} />
           <Route path="/recolecciones" element={<PickupRequests />} />
+          <Route path="/expirados" element={<ExpiredOrdersPage />} />
         </Route>
 
         <Route element={<ProtectedAdminRoute />}>

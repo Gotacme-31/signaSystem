@@ -15,6 +15,7 @@ import {
   deleteOrder,
   verifyBranchPassword,
   listDeliveredOrders,
+  listExpiredOrders,
   getOrderTrackingLink,
   regenerateOrderTrackingLink,
 } from "../controllers/order.controller";
@@ -31,6 +32,7 @@ router.get("/active", auth, listActiveOrders);
 router.get("/", auth, listOrders);
 
 router.get("/delivered", auth, listDeliveredOrders);
+router.get("/expired", auth, listExpiredOrders);
 
 // Enlace público de seguimiento para usuarios internos autorizados
 router.get("/:id/tracking", auth, getOrderTrackingLink);

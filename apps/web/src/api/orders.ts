@@ -93,7 +93,7 @@ export async function createOrder(order: OrderRequest): Promise<OrderResponse> {
 }
 
 // ========== TIPOS PARA EDITAR ÓRDENES ==========
-export type OrderStage = "REGISTERED" | "IN_PROGRESS" | "READY" | "DELIVERED";
+export type OrderStage = "REGISTERED" | "IN_PROGRESS" | "READY" | "DELIVERED" | "EXPIRED";
 export type ShippingType = "PICKUP" | "DELIVERY";
 export type PaymentMethod = "CASH" | "TRANSFER" | "CARD";
 export type UnitType = "METER" | "PIECE";
